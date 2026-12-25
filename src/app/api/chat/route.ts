@@ -1,11 +1,35 @@
-import { anthropic } from '@ai-sdk/anthropic';
-import { groq } from '@ai-sdk/groq';
-import { streamText, convertToModelMessages, createUIMessageStream, createUIMessageStreamResponse } from 'ai';
-import { SYSTEM_PROMPT, MAX_OUTPUT_TOKENS, SabotageMode, getCareerAIProvider } from '@/lib/ai/career-chat-config';
-import { inspectJobPostingTool, execute } from '@/lib/ai/tools/inspect-job-posting';
-import { checkInputCaps, checkRateLimit, getClientIp } from '@/lib/ai/ai-request-guard';
-
-import type { UIMessage, TextUIPart } from 'ai';
+import {
+  convertToModelMessages,
+  createUIMessageStream,
+  createUIMessageStreamResponse,
+  type TextUIPart,
+  type UIMessage,
+} from 'ai';
+import {
+  MAX_OUTPUT_TOKENS,
+  SYSTEM_PROMPT,
+  SabotageMode,
+  getCareerAIProvider,
+} from '@/lib/ai/career-chat-config';
+import {
+  execute as executeInspectJob,
+  inspectJobPostingTool,
+} from '@/lib/ai/tools/inspect-job-posting';
+import {
+  MAX_REQUEST_BYTES,
+  chatRequestEnvelopeSchema,
+  checkDistributedRateLimit,
+  checkInputCaps,
+  getClientIp,
+  isSabotageAllowed,
+} from '@/lib/ai/ai-request-guard';
+import { initiateStreamingChatWithFailover } from '@/lib/ai/provider-gateway';
+import {
+  createCorrelationId,
+  logStructuredEvent,
+  recordAIMetric,
+} from '@/lib/ai/telemetry';
+import { toSafeClientErrorMessage } from '@/lib/security/redaction';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 30;
@@ -16,7 +40,7 @@ export function getTextFromUIMessage(message: UIMessage): string {
   }
   return message.parts
     .filter((part): part is TextUIPart => part.type === 'text')
-    .map(part => part.text)
+    .map((part) => part.text)
     .join('\n');
 }
 
@@ -32,34 +56,138 @@ export function extractJobDescriptionRequest(message: UIMessage): string | null 
 }
 
 export async function POST(req: Request) {
+  const correlationId = createCorrelationId();
+  const startTime = performance.now();
+
   try {
+    const contentLength = Number(req.headers.get('content-length') || '0');
+    if (contentLength > MAX_REQUEST_BYTES) {
+      return new Response(
+        JSON.stringify({
+          error: `Request payload exceeds maximum allowed size (${MAX_REQUEST_BYTES} bytes).`,
+          correlationId,
+        }),
+        {
+          status: 413,
+          headers: {
+            'Content-Type': 'application/json',
+            'x-correlation-id': correlationId,
+          },
+        }
+      );
+    }
+
     const ip = getClientIp(req);
-    if (!checkRateLimit(ip)) {
-      return new Response(JSON.stringify({ error: 'Too many requests' }), {
-        status: 429,
-        headers: { 'Content-Type': 'application/json' }
-      });
+    const rateCheck = await checkDistributedRateLimit(ip, 'chat');
+    if (!rateCheck.allowed) {
+      return new Response(
+        JSON.stringify({ error: 'Too many requests', correlationId }),
+        {
+          status: 429,
+          headers: {
+            'Content-Type': 'application/json',
+            'x-correlation-id': correlationId,
+            'x-ratelimit-remaining': String(rateCheck.remaining),
+          },
+        }
+      );
     }
 
-    const { messages, sabotage } = await req.json();
+    const rawText = await req.text();
+    if (rawText.length > MAX_REQUEST_BYTES) {
+      return new Response(
+        JSON.stringify({
+          error: 'Request payload exceeds maximum allowed size.',
+          correlationId,
+        }),
+        {
+          status: 413,
+          headers: {
+            'Content-Type': 'application/json',
+            'x-correlation-id': correlationId,
+          },
+        }
+      );
+    }
 
-    const capsError = checkInputCaps(messages);
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(rawText);
+    } catch {
+      return new Response(
+        JSON.stringify({ error: 'Invalid JSON request body.', correlationId }),
+        {
+          status: 400,
+          headers: {
+            'Content-Type': 'application/json',
+            'x-correlation-id': correlationId,
+          },
+        }
+      );
+    }
+
+    // Check raw messages first so checkInputCaps error messages stay consistent
+    const rawObj =
+      parsedJson && typeof parsedJson === 'object'
+        ? (parsedJson as { messages?: UIMessage[]; sabotage?: unknown })
+        : {};
+
+    if (rawObj.sabotage !== undefined && !isSabotageAllowed()) {
+      return new Response(
+        JSON.stringify({
+          error: 'Development failure simulation is disabled in production.',
+          correlationId,
+        }),
+        {
+          status: 403,
+          headers: {
+            'Content-Type': 'application/json',
+            'x-correlation-id': correlationId,
+          },
+        }
+      );
+    }
+
+    const capsError = checkInputCaps(rawObj.messages);
     if (capsError) {
-      return new Response(JSON.stringify({ error: capsError }), {
+      return new Response(JSON.stringify({ error: capsError, correlationId }), {
         status: 400,
-        headers: { 'Content-Type': 'application/json' }
+        headers: {
+          'Content-Type': 'application/json',
+          'x-correlation-id': correlationId,
+        },
       });
     }
 
+    const envelope = chatRequestEnvelopeSchema.safeParse(parsedJson);
+    if (!envelope.success) {
+      return new Response(
+        JSON.stringify({
+          error: 'Invalid request parameters.',
+          correlationId,
+        }),
+        {
+          status: 400,
+          headers: {
+            'Content-Type': 'application/json',
+            'x-correlation-id': correlationId,
+          },
+        }
+      );
+    }
+
+    const messages = rawObj.messages!;
+    const sabotage = isSabotageAllowed() ? envelope.data.sabotage : undefined;
     const provider = getCareerAIProvider();
-    
-    // Sabotage always takes precedence over real AI execution
-    // to preserve zero-cost, deterministic reviewer failure demos
+
     const isRateLimit = sabotage === ('rate-limit' satisfies SabotageMode);
     if (isRateLimit) {
-      return new Response(JSON.stringify({ error: 'Too many requests' }), { 
-        status: 429, 
-        headers: { 'Content-Type': 'application/json' } 
+      return new Response(JSON.stringify({ error: 'Too many requests' }), {
+        status: 429,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-correlation-id': correlationId,
+        },
       });
     }
 
@@ -67,17 +195,32 @@ export async function POST(req: Request) {
     const isMidStreamError = sabotage === ('mid-stream' satisfies SabotageMode);
 
     if (provider.type === 'demo' || isSlowResponse || isMidStreamError) {
-      const lastMessage = messages[messages.length - 1];
+      const lastMessage = messages[messages.length - 1]!;
       const jobDescription = extractJobDescriptionRequest(lastMessage);
       const isToolRequest = jobDescription !== null;
-      
+
+      recordAIMetric({
+        correlationId,
+        operationName: 'career-chat-demo-stream',
+        provider: 'demo',
+        model: 'deterministic-demo',
+        latencyMs: Number((performance.now() - startTime).toFixed(2)),
+        success: !isMidStreamError,
+        isDemo: true,
+        failoverOccurred: false,
+        attempts: 1,
+        inputTokens: 0,
+        outputTokens: 0,
+        estimatedCostUsd: 0,
+        timestamp: new Date().toISOString(),
+      });
+
       const stream = createUIMessageStream({
         execute: async ({ writer }) => {
           if (isSlowResponse) {
-            await new Promise(r => setTimeout(r, 2000));
+            await new Promise((r) => setTimeout(r, 2000));
           } else {
-            // Wait to ensure client has mounted the stream
-            await new Promise(r => setTimeout(r, 100));
+            await new Promise((r) => setTimeout(r, 60));
           }
 
           if (isToolRequest) {
@@ -89,18 +232,18 @@ export async function POST(req: Request) {
               toolCallId,
               toolName: 'inspectJobPosting',
             });
-            await new Promise(r => setTimeout(r, 400));
-            
+            await new Promise((r) => setTimeout(r, 150));
+
             writer.write({
               type: 'tool-input-available',
               toolCallId,
               toolName: 'inspectJobPosting',
               input,
             });
-            await new Promise(r => setTimeout(r, 600));
-            
+            await new Promise((r) => setTimeout(r, 200));
+
             try {
-              const output = await execute(input);
+              const output = await executeInspectJob(input);
               writer.write({
                 type: 'tool-output-available',
                 toolCallId,
@@ -110,37 +253,42 @@ export async function POST(req: Request) {
               writer.write({
                 type: 'tool-output-error',
                 toolCallId,
-                errorText: error instanceof Error ? error.message : String(error),
+                errorText: toSafeClientErrorMessage(error),
               });
             }
             return;
           }
 
           const textPartId = crypto.randomUUID();
-          
+
           writer.write({
             type: 'text-start',
             id: textPartId,
           });
 
           if (isMidStreamError) {
-            writer.write({ type: 'text-delta', id: textPartId, delta: "Here is a " });
-            await new Promise(r => setTimeout(r, 200));
-            writer.write({ type: 'text-delta', id: textPartId, delta: "simulated " });
-            await new Promise(r => setTimeout(r, 200));
-            writer.write({ type: 'text-delta', id: textPartId, delta: "response that will fail" });
-            await new Promise(r => setTimeout(r, 200));
-            
+            writer.write({ type: 'text-delta', id: textPartId, delta: 'Here is a ' });
+            await new Promise((r) => setTimeout(r, 120));
+            writer.write({ type: 'text-delta', id: textPartId, delta: 'simulated ' });
+            await new Promise((r) => setTimeout(r, 120));
+            writer.write({
+              type: 'text-delta',
+              id: textPartId,
+              delta: 'response that will fail',
+            });
+            await new Promise((r) => setTimeout(r, 120));
+
             writer.write({
               type: 'error',
-              errorText: 'Simulated mid-stream failure'
+              errorText: 'Simulated mid-stream failure',
             });
             return;
           }
 
-          const text = "This is a **demo response** for career analysis.\n\nSince no AI provider key is configured on the server, this fallback stream is playing back a deterministic response to show that streaming, aborting, and UI states function correctly without calling a paid API.\n\nBased on your message, here are some simulated strengths:\n- Strong communication skills\n- UI/UX implementation\n\nAnd potential areas to clarify:\n- Specific metric outcomes\n\nDemo streaming mode — connect an AI provider key for live responses.";
-          const words = text.split(" ");
-          
+          const text =
+            '[Deterministic Demo Mode]\n\nNo live AI provider API key is configured on the server, so HIT.AI is streaming a deterministic offline response.\n\nEvidence-based guidance:\n- Compare concrete responsibilities against verified projects and skills in your profile.\n- Highlight measurable engineering deliverables without inventing qualifications or ATS percentages.\n- Use Job Prioritizer, CV Intelligence, Cover Letter Generator, or Interview Simulator for structured deterministic analysis.\n\nConfigure GROQ_API_KEY (primary) or ANTHROPIC_API_KEY (secondary failover) for live LLM generation.';
+          const words = text.split(' ');
+
           for (const word of words) {
             if (req.signal.aborted) {
               break;
@@ -148,9 +296,9 @@ export async function POST(req: Request) {
             writer.write({
               type: 'text-delta',
               id: textPartId,
-              delta: word + " ",
+              delta: word + ' ',
             });
-            await new Promise(r => setTimeout(r, 60));
+            await new Promise((r) => setTimeout(r, 35));
           }
 
           if (!req.signal.aborted) {
@@ -164,28 +312,43 @@ export async function POST(req: Request) {
 
       return createUIMessageStreamResponse({
         stream,
+        headers: {
+          'x-correlation-id': correlationId,
+          'x-hitai-mode': 'demo',
+        },
       });
     }
 
-    const model = provider.type === 'groq' ? groq(provider.model) : anthropic(provider.model);
-
-    const result = streamText({
-      model,
+    const modelMessages = await convertToModelMessages(messages);
+    const { response } = await initiateStreamingChatWithFailover({
       system: SYSTEM_PROMPT,
+      messages: modelMessages,
       tools: {
         inspectJobPosting: inspectJobPostingTool,
       },
-      messages: await convertToModelMessages(messages),
       maxOutputTokens: MAX_OUTPUT_TOKENS,
       abortSignal: req.signal,
+      correlationId,
     });
 
-    return result.toUIMessageStreamResponse();
+    return response;
   } catch (error) {
-    console.error('Error in chat route:', error);
+    logStructuredEvent('error', 'Error in /api/chat route', {
+      correlationId,
+      error: toSafeClientErrorMessage(error),
+    });
     return new Response(
-      JSON.stringify({ error: 'An unexpected error occurred while processing your request.' }),
-      { status: 500, headers: { 'Content-Type': 'application/json' } }
+      JSON.stringify({
+        error: 'An unexpected error occurred while processing your request.',
+        correlationId,
+      }),
+      {
+        status: 500,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-correlation-id': correlationId,
+        },
+      }
     );
   }
 }

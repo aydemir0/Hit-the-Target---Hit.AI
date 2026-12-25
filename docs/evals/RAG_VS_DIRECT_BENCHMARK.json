@@ -1,0 +1,84 @@
+{
+  "totalCases": 8,
+  "directProfileOnlyAccuracy": 0.25,
+  "ragEnhancedAccuracy": 1,
+  "recallAt3": 0.875,
+  "meanReciprocalRank": 0.875,
+  "answerFaithfulness": 1,
+  "crossUserLeakageRate": 0,
+  "avgRetrievalLatencyMs": 0.273,
+  "caseDetails": [
+    {
+      "id": "RAG-01",
+      "title": "Backend developer with Docker & PostgreSQL buried in Experience prose",
+      "expectedRecommendation": "Apply",
+      "directRecommendation": "Maybe",
+      "ragRecommendation": "Apply",
+      "retrievedTargetChunk": true,
+      "topCitation": "[Resume v1 · Experience · Chunk #3]"
+    },
+    {
+      "id": "RAG-02",
+      "title": "Frontend QA engineer with Playwright & accessibility evidence in Projects section",
+      "expectedRecommendation": "Apply",
+      "directRecommendation": "Maybe",
+      "ragRecommendation": "Apply",
+      "retrievedTargetChunk": true,
+      "topCitation": "[Resume v1 · Projects · Chunk #2]"
+    },
+    {
+      "id": "RAG-03",
+      "title": "Cloud platform engineer with Kubernetes & Terraform in project architecture notes",
+      "expectedRecommendation": "Apply",
+      "directRecommendation": "Maybe",
+      "ragRecommendation": "Apply",
+      "retrievedTargetChunk": true,
+      "topCitation": "[Resume v1 · Experience · Chunk #2]"
+    },
+    {
+      "id": "RAG-04",
+      "title": "Data/AI engineer with FastAPI, Redis & RAG buried in capstone section",
+      "expectedRecommendation": "Apply",
+      "directRecommendation": "Maybe",
+      "ragRecommendation": "Apply",
+      "retrievedTargetChunk": true,
+      "topCitation": "[Resume v1 · Projects · Chunk #2]"
+    },
+    {
+      "id": "RAG-05",
+      "title": "Full-stack developer with GraphQL & Supabase in client project section",
+      "expectedRecommendation": "Apply",
+      "directRecommendation": "Maybe",
+      "ragRecommendation": "Apply",
+      "retrievedTargetChunk": true,
+      "topCitation": "[Resume v1 · Projects · Chunk #2]"
+    },
+    {
+      "id": "RAG-06",
+      "title": "Enterprise C# .NET developer with Azure & REST buried in work history",
+      "expectedRecommendation": "Apply",
+      "directRecommendation": "Maybe",
+      "ragRecommendation": "Apply",
+      "retrievedTargetChunk": true,
+      "topCitation": "[Resume v1 · Experience · Chunk #2]"
+    },
+    {
+      "id": "RAG-07",
+      "title": "True missing skills remain Maybe (RAG must not hallucinate other users chunks)",
+      "expectedRecommendation": "Maybe",
+      "directRecommendation": "Maybe",
+      "ragRecommendation": "Maybe",
+      "retrievedTargetChunk": false,
+      "topCitation": null
+    },
+    {
+      "id": "RAG-08",
+      "title": "Seniority contradiction remains Skip even when RAG finds partial tech overlap",
+      "expectedRecommendation": "Skip",
+      "directRecommendation": "Skip",
+      "ragRecommendation": "Skip",
+      "retrievedTargetChunk": true,
+      "topCitation": "[Resume v1 · Projects · Chunk #2]"
+    }
+  ]
+}
