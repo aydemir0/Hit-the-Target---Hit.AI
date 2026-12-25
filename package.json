@@ -8,7 +8,9 @@
     "start": "next start",
     "lint": "eslint",
     "test": "vitest run",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "eval": "HITAI_WRITE_EVAL_REPORT=1 vitest run src/__tests__/v2-eval-runner.test.ts",
+    "eval:live": "HITAI_RUN_LIVE_EVALS=1 vitest run src/__tests__/v2-eval-runner.test.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.42",

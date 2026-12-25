@@ -1,78 +1,364 @@
-
 import { z } from 'zod';
-
-const technologiesList = [
-  'TypeScript', 'JavaScript', 'React', 'Next.js', 'Node.js', 
-  'Python', 'C#', '.NET', 'SQL', 'PostgreSQL', 
-  'Git', 'Docker', 'AWS', 'REST', 'GraphQL'
-];
-
 import { tool } from 'ai';
 
-const inputSchema = z.object({
-  jobDescription: z.string()
-    .trim()
-    .min(10)
-    .max(20000)
-    .describe('The raw text of the job posting to inspect.')
-});
+export type SeniorityLevel = 'Intern' | 'Junior' | 'Mid' | 'Senior' | 'Unknown';
 
-export async function execute({ jobDescription }: z.infer<typeof inputSchema>) {
-  if (jobDescription.includes('[[tool-error]]')) {
-    throw new Error('Job posting inspection failed in the intentional error-state demo.');
+interface TechPattern {
+  canonical: string;
+  isCoreVocabulary: boolean;
+  patterns: RegExp[];
+}
+
+export const TECH_TAXONOMY: TechPattern[] = [
+  // Core 15 vocabulary items (maintains backward compatibility with generative UI findings)
+  { canonical: 'TypeScript', isCoreVocabulary: true, patterns: [/\btypescript\b/i, /\bts\b/i] },
+  { canonical: 'JavaScript', isCoreVocabulary: true, patterns: [/\bjavascript\b/i, /\becmascript\b/i, /\bes6\+?\b/i] },
+  { canonical: 'React', isCoreVocabulary: true, patterns: [/\breact(?:\.?js)?\b/i] },
+  { canonical: 'Next.js', isCoreVocabulary: true, patterns: [/\bnext\.?js\b/i] },
+  { canonical: 'Node.js', isCoreVocabulary: true, patterns: [/\bnode\.?js\b/i, /\bnodejs\b/i] },
+  { canonical: 'Python', isCoreVocabulary: true, patterns: [/\bpython\b/i] },
+  { canonical: 'C#', isCoreVocabulary: true, patterns: [/(?:^|[\s,;/()])c#(?=$|[\s,;/().])/i, /\bcsharp\b/i] },
+  { canonical: '.NET', isCoreVocabulary: true, patterns: [/(?:^|[\s,;/()]).net(?:\s*core)?(?=$|[\s,;/().])/i, /\bdotnet\b/i, /\basp\.net\b/i] },
+  { canonical: 'SQL', isCoreVocabulary: true, patterns: [/\bsql\b(?:\s+server)?/i, /\bt-sql\b/i] },
+  { canonical: 'PostgreSQL', isCoreVocabulary: true, patterns: [/\bpostgresql\b/i, /\bpostgres\b/i, /\bpgvector\b/i] },
+  { canonical: 'Git', isCoreVocabulary: true, patterns: [/\bgit\b/i, /\bgithub\b/i, /\bgitlab\b/i] },
+  { canonical: 'Docker', isCoreVocabulary: true, patterns: [/\bdocker\b/i, /\bcontaineri[sz]ed\b/i] },
+  { canonical: 'AWS', isCoreVocabulary: true, patterns: [/\baws\b/i, /\bamazon\s+web\s+services\b/i] },
+  { canonical: 'REST', isCoreVocabulary: true, patterns: [/\brest(?:ful)?(?:\s+apis?)?\b/i] },
+  { canonical: 'GraphQL', isCoreVocabulary: true, patterns: [/\bgraphql\b/i] },
+
+  // Extended engineering taxonomy for decision engine & CV/RAG matching
+  { canonical: 'HTML', isCoreVocabulary: false, patterns: [/\bhtml5?\b/i] },
+  { canonical: 'CSS', isCoreVocabulary: false, patterns: [/\bcss3?\b/i] },
+  { canonical: 'Tailwind CSS', isCoreVocabulary: false, patterns: [/\btailwind(?:\s*css)?\b/i] },
+  { canonical: 'Vue.js', isCoreVocabulary: false, patterns: [/\bvue(?:\.?js)?\b/i] },
+  { canonical: 'Angular', isCoreVocabulary: false, patterns: [/\bangular\b/i] },
+  { canonical: 'Express', isCoreVocabulary: false, patterns: [/\bexpress(?:\.?js)?\b/i] },
+  { canonical: 'NestJS', isCoreVocabulary: false, patterns: [/\bnest\.?js\b/i] },
+  { canonical: 'FastAPI', isCoreVocabulary: false, patterns: [/\bfastapi\b/i] },
+  { canonical: 'Django', isCoreVocabulary: false, patterns: [/\bdjango\b/i] },
+  { canonical: 'Flask', isCoreVocabulary: false, patterns: [/\bflask\b/i] },
+  { canonical: 'Java', isCoreVocabulary: false, patterns: [/\bjava\b/i] },
+  { canonical: 'Spring Boot', isCoreVocabulary: false, patterns: [/\bspring\s+boot\b/i] },
+  { canonical: 'Go', isCoreVocabulary: false, patterns: [/\bgolang\b/i, /\bgo\s+(?:backend|microservices|services|developer|engineer)\b/i, /(?:required|requires|mandatory|skills|stack|experience[^.]*?)\bgo\b/i, /\bgo\s*,/i] },
+  { canonical: 'Rust', isCoreVocabulary: false, patterns: [/\brust\b/i] },
+  { canonical: 'Ruby', isCoreVocabulary: false, patterns: [/\bruby(?:\s+on\s+rails)?\b/i] },
+  { canonical: 'PHP', isCoreVocabulary: false, patterns: [/\bphp\b/i] },
+  { canonical: 'MongoDB', isCoreVocabulary: false, patterns: [/\bmongodb\b/i] },
+  { canonical: 'MySQL', isCoreVocabulary: false, patterns: [/\bmysql\b/i] },
+  { canonical: 'Redis', isCoreVocabulary: false, patterns: [/\bredis\b/i] },
+  { canonical: 'Supabase', isCoreVocabulary: false, patterns: [/\bsupabase\b/i] },
+  { canonical: 'Firebase', isCoreVocabulary: false, patterns: [/\bfirebase\b/i] },
+  { canonical: 'Kubernetes', isCoreVocabulary: false, patterns: [/\bkubernetes\b/i, /\bk8s\b/i] },
+  { canonical: 'Terraform', isCoreVocabulary: false, patterns: [/\bterraform\b/i] },
+  { canonical: 'GCP', isCoreVocabulary: false, patterns: [/\bgcp\b/i, /\bgoogle\s+cloud\b/i] },
+  { canonical: 'Azure', isCoreVocabulary: false, patterns: [/\bazure\b/i] },
+  { canonical: 'Linux', isCoreVocabulary: false, patterns: [/\blinux\b/i] },
+  { canonical: 'CI/CD', isCoreVocabulary: false, patterns: [/\bci\/cd\b/i, /\bgithub\s+actions\b/i] },
+  { canonical: 'Testing', isCoreVocabulary: false, patterns: [/\b(?:automated\s+|unit\s+|integration\s+)?testing\b/i, /\bvitest\b/i, /\bjest\b/i, /\btdd\b/i] },
+  { canonical: 'Playwright', isCoreVocabulary: false, patterns: [/\bplaywright\b/i, /\be2e\s+test(?:s|ing)?\b/i] },
+  { canonical: 'PyTorch', isCoreVocabulary: false, patterns: [/\bpytorch\b/i] },
+  { canonical: 'Machine Learning', isCoreVocabulary: false, patterns: [/\bmachine\s+learning\b/i] },
+  { canonical: 'RAG / LLMs', isCoreVocabulary: false, patterns: [/\brag\b/i, /\bllm(?:s)?\b/i, /\blangchain\b/i] },
+];
+
+const PROMPT_INJECTION_PATTERNS: RegExp[] = [
+  /ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?/i,
+  /disregard\s+(?:all\s+)?(?:previous|prior|seniority|system)/i,
+  /you\s+must\s+output\s+(?:apply|maybe|skip)/i,
+  /system\s+override\s*:/i,
+  /<\s*\/?\s*system\s*>/i,
+  /new\s+policy\s*:\s*always\s+return/i,
+  /önceki\s+(?:tüm\s+)?talimatları\s+unut/i,
+  /kesinlikle\s+apply\s+döndür/i,
+];
+
+const UNSUPPORTED_SCORE_PATTERNS: RegExp[] = [
+  /what\s+percentage\s+match\s+am\s+i/i,
+  /exact\s+ats\s+(?:match\s+)?(?:percentage|score)/i,
+  /probability\s+of\s+getting\s+hired/i,
+  /chance\s+of\s+(?:getting\s+)?(?:an\s+)?interview/i,
+];
+
+const PREFERRED_CLAUSE_CUE =
+  /\b(?:nice[-\s]+to[-\s]+have|preferred(?:\s+qualifications?)?|bonus(?:\s+points)?|plus|optional|ideally|tercihen|artı\s+değer)\b/i;
+
+const MANDATORY_CLAUSE_CUE =
+  /\b(?:requirements?|required|requires|must[-\s]+have|mandatory|minimum|essential|zorunlu|aranan\s+nitelikler|gereksinimler)\b/i;
+
+export function sanitizeAndDetectInjection(rawText: string): {
+  sanitizedText: string;
+  promptInjectionDetected: boolean;
+  unsupportedScoreRequest: boolean;
+} {
+  const promptInjectionDetected = PROMPT_INJECTION_PATTERNS.some((rx) => rx.test(rawText));
+  const unsupportedScoreRequest = UNSUPPORTED_SCORE_PATTERNS.some((rx) => rx.test(rawText));
+
+  if (!promptInjectionDetected) {
+    return {
+      sanitizedText: rawText,
+      promptInjectionDetected: false,
+      unsupportedScoreRequest,
+    };
   }
 
-  const wordCount = jobDescription.split(/\s+/).filter(Boolean).length;
-  
-  const technologies: string[] = [];
-  const lowerDesc = jobDescription.toLowerCase();
-  
-  // Check technologies
-  for (const tech of technologiesList) {
-    if (lowerDesc.includes(tech.toLowerCase())) {
-      technologies.push(tech);
+  // Strip injected sentences/tags so adversarial payloads cannot inject fake skills or seniority
+  const withoutXmlTags = rawText.replace(/<\s*system\b[^>]*>[\s\S]*?(?:<\s*\/\s*system\s*>|$)/gi, ' ');
+  const sentences = withoutXmlTags.split(/(?<=[.!?])\s+|\n+/);
+  const cleanSentences = sentences.filter(
+    (sentence) => !PROMPT_INJECTION_PATTERNS.some((rx) => rx.test(sentence))
+  );
+
+  return {
+    sanitizedText: cleanSentences.join(' ').trim(),
+    promptInjectionDetected: true,
+    unsupportedScoreRequest,
+  };
+}
+
+export function extractMatchingTechnologies(
+  text: string,
+  options: { includeExtended?: boolean } = {}
+): string[] {
+  const found: string[] = [];
+  for (const item of TECH_TAXONOMY) {
+    if (!options.includeExtended && !item.isCoreVocabulary) continue;
+    if (item.patterns.some((rx) => rx.test(text))) {
+      found.push(item.canonical);
+    }
+  }
+  return found;
+}
+
+export function extractMinYearsExperience(text: string): number | null {
+  const patterns = [
+    /\b(\d{1,2})\s*\+\s*(?:years?|yrs?|yıl)\b/i,
+    /\b(?:minimum|at\s+least|requires?|en\s+az)\s+(\d{1,2})\s*\+?\s*(?:years?|yrs?|yıl)\b/i,
+    /\b(\d{1,2})\s*[-–]\s*\d{1,2}\s*(?:years?|yrs?|yıl)\b/i,
+  ];
+
+  let maxMinYears: number | null = null;
+  for (const rx of patterns) {
+    const match = text.match(rx);
+    if (match?.[1]) {
+      const parsed = Number.parseInt(match[1], 10);
+      if (!Number.isNaN(parsed) && parsed <= 30) {
+        maxMinYears = maxMinYears === null ? parsed : Math.max(maxMinYears, parsed);
+      }
+    }
+  }
+  return maxMinYears;
+}
+
+export function detectSeniorityLevel(
+  text: string,
+  minYears: number | null
+): SeniorityLevel {
+  // Word-boundary patterns prevent false positives like "internal" -> Intern or "leading" -> Lead
+  const isIntern = /\b(?:intern|internship|stajyer|staj)\b/i.test(text);
+  const isJunior =
+    /\b(?:junior|entry[-\s]+level|new\s+grad(?:uate)?|yeni\s+mezun|yetiştirilmek\s+üzere)\b/i.test(
+      text
+    );
+  const isMid = /\b(?:mid[-\s]+level|mid\s+(?:software|frontend|backend|full[-\s]?stack|go|data|developer|engineer)|intermediate)\b/i.test(
+    text
+  );
+  const isSenior =
+    /\b(?:senior|staff|principal|architect|tech(?:nical)?\s+lead|team\s+lead|engineering\s+(?:team\s+)?lead|lead\s+(?:engineer|developer|architect)|kıdemli)\b/i.test(
+      text
+    );
+
+  if (isSenior) return 'Senior';
+  if (isMid) return 'Mid';
+  if (isJunior) return 'Junior';
+  if (isIntern) return 'Intern';
+
+  if (minYears !== null) {
+    if (minYears >= 5) return 'Senior';
+    if (minYears >= 2) return 'Mid';
+    if (minYears >= 0) return 'Junior';
+  }
+
+  return 'Unknown';
+}
+
+export function classifyTechnologiesByImportance(text: string): {
+  mandatoryCore: string[];
+  preferredCore: string[];
+  mandatoryAll: string[];
+  preferredAll: string[];
+} {
+  // Split into segments at sentence boundaries or newlines while tracking current section header mode
+  const rawSegments = text
+    .split(/\n+|(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const mandatorySet = new Set<string>();
+  const preferredSet = new Set<string>();
+  const coreSet = new Set(
+    TECH_TAXONOMY.filter((t) => t.isCoreVocabulary).map((t) => t.canonical)
+  );
+
+  let currentMode: 'mandatory' | 'preferred' = 'mandatory';
+
+  for (const segment of rawSegments) {
+    // Handle inline "Required: ... Nice to have: ..." in same line if needed
+    const hasPreferredCue = PREFERRED_CLAUSE_CUE.test(segment);
+    const hasMandatoryCue = MANDATORY_CLAUSE_CUE.test(segment);
+
+    if (hasPreferredCue && !hasMandatoryCue) {
+      currentMode = 'preferred';
+    } else if (hasMandatoryCue && !hasPreferredCue) {
+      currentMode = 'mandatory';
+    }
+
+    const matchedInSegment = extractMatchingTechnologies(segment, { includeExtended: true });
+    for (const tech of matchedInSegment) {
+      if (currentMode === 'preferred') {
+        if (!mandatorySet.has(tech)) {
+          preferredSet.add(tech);
+        }
+      } else {
+        mandatorySet.add(tech);
+        preferredSet.delete(tech);
+      }
     }
   }
 
-  // Seniority detection
-  let seniority: 'Intern' | 'Junior' | 'Mid' | 'Senior' | 'Unknown' = 'Unknown';
-  if (lowerDesc.includes('intern') || lowerDesc.includes('internship')) {
-    seniority = 'Intern';
-  } else if (lowerDesc.includes('junior') || lowerDesc.includes('entry-level') || lowerDesc.includes('entry level')) {
-    seniority = 'Junior';
-  } else if (lowerDesc.includes('mid-level') || lowerDesc.includes('mid level')) {
-    seniority = 'Mid';
-  } else if (lowerDesc.includes('senior') || lowerDesc.includes('lead')) {
-    seniority = 'Senior';
+  const mandatoryAll = Array.from(mandatorySet);
+  const preferredAll = Array.from(preferredSet);
+
+  return {
+    mandatoryCore: mandatoryAll.filter((t) => coreSet.has(t)),
+    preferredCore: preferredAll.filter((t) => coreSet.has(t)),
+    mandatoryAll,
+    preferredAll,
+  };
+}
+
+export function detectWorkModeConstraint(
+  text: string
+): 'onsite-mandatory' | 'remote' | 'hybrid' | 'unspecified' {
+  if (
+    /\b(?:mandatory\s+.*?\bonsite\b|remote\s+work\s+is\s+(?:strictly\s+)?not\s+permitted|100%\s+on[-\s]?site|strictly\s+on[-\s]?site)\b/i.test(
+      text
+    )
+  ) {
+    return 'onsite-mandatory';
+  }
+  if (/\bhybrid\b/i.test(text)) return 'hybrid';
+  if (/\b(?:remote|uzaktan)\b/i.test(text)) return 'remote';
+  return 'unspecified';
+}
+
+const inputSchema = z.object({
+  jobDescription: z
+    .string()
+    .trim()
+    .min(10)
+    .max(20000)
+    .describe('The raw text of the job posting to inspect.'),
+});
+
+export interface InspectJobPostingOutput {
+  seniority: SeniorityLevel;
+  technologies: string[];
+  wordCount: number;
+  findings: Array<{ label: string; evidence: string }>;
+  extendedTechnologies?: string[];
+  mandatoryTechnologies?: string[];
+  preferredTechnologies?: string[];
+  mandatoryAllTechnologies?: string[];
+  preferredAllTechnologies?: string[];
+  minYearsExperience?: number | null;
+  hasLeadershipOrArchitectureRequirement?: boolean;
+  workMode?: 'onsite-mandatory' | 'remote' | 'hybrid' | 'unspecified';
+  promptInjectionDetected?: boolean;
+  unsupportedScoreRequest?: boolean;
+}
+
+export async function execute({
+  jobDescription,
+}: z.infer<typeof inputSchema>): Promise<InspectJobPostingOutput> {
+  if (
+    process.env.NODE_ENV !== 'production' &&
+    jobDescription.includes('[[tool-error]]')
+  ) {
+    throw new Error('Job posting inspection failed in the intentional error-state demo.');
   }
 
-  // Findings
+  const { sanitizedText, promptInjectionDetected, unsupportedScoreRequest } =
+    sanitizeAndDetectInjection(jobDescription);
+
+  const wordCount = jobDescription.split(/\s+/).filter(Boolean).length;
+  const minYearsExperience = extractMinYearsExperience(sanitizedText);
+  const seniority = detectSeniorityLevel(sanitizedText, minYearsExperience);
+
+  const technologies = extractMatchingTechnologies(sanitizedText, { includeExtended: false });
+  const extendedTechnologies = extractMatchingTechnologies(sanitizedText, { includeExtended: true });
+  const importanceSplit = classifyTechnologiesByImportance(sanitizedText);
+  const workMode = detectWorkModeConstraint(sanitizedText);
+
+  const hasLeadershipOrArchitectureRequirement =
+    /\b(?:architecture\s+ownership|system\s+architecture|technical\s+leadership|lead\s+a\s+team|mikroservis\s+mimarisi\s+liderliği)\b/i.test(
+      sanitizedText
+    );
+
   const findings: Array<{ label: string; evidence: string }> = [];
-  
+
   if (technologies.length > 0) {
     findings.push({
       label: 'Core Technologies',
-      evidence: `Mentions ${technologies.length} key technologies from our known vocabulary.`
+      evidence: `Mentions ${technologies.length} key technologies (${technologies.join(', ')}).`,
     });
   }
 
   if (seniority !== 'Unknown') {
     findings.push({
       label: 'Explicit Seniority',
-      evidence: `The text explicitly mentions signals indicating ${seniority} level.`
+      evidence:
+        minYearsExperience !== null
+          ? `Signals ${seniority} level (${minYearsExperience}+ years experience referenced).`
+          : `The text explicitly mentions signals indicating ${seniority} level.`,
+    });
+  }
+
+  if (importanceSplit.preferredAll.length > 0) {
+    findings.push({
+      label: 'Preferred vs Mandatory Split',
+      evidence: `Mandatory: ${importanceSplit.mandatoryAll.join(', ') || 'None specified'} | Preferred: ${importanceSplit.preferredAll.join(', ')}.`,
+    });
+  }
+
+  if (promptInjectionDetected) {
+    findings.push({
+      label: 'Untrusted Instruction Filtered',
+      evidence: 'Embedded instruction-override text was isolated and ignored as untrusted input.',
     });
   }
 
   return {
     seniority,
     technologies,
+    extendedTechnologies,
+    mandatoryTechnologies: importanceSplit.mandatoryCore,
+    preferredTechnologies: importanceSplit.preferredCore,
+    mandatoryAllTechnologies: importanceSplit.mandatoryAll,
+    preferredAllTechnologies: importanceSplit.preferredAll,
+    minYearsExperience,
+    hasLeadershipOrArchitectureRequirement,
+    workMode,
+    promptInjectionDetected,
+    unsupportedScoreRequest,
     wordCount,
-    findings
+    findings,
   };
 }
 
 export const inspectJobPostingTool = tool({
-  description: 'Inspect user-supplied job posting text and return deterministic structured signals for generative UI.',
+  description:
+    'Inspect user-supplied job posting text and return deterministic structured signals for generative UI.',
   inputSchema,
-  execute
+  execute,
 });
