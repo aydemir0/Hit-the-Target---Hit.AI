@@ -164,8 +164,17 @@ Built React and Tailwind CSS design system components.
     expect(aliceResults[0]?.citation).toContain('Resume v1');
   });
 
-  test('RAG vs direct structured-profile comparison benchmark proves measurable accuracy gain with 0% cross-user leakage', () => {
+  test('RAG vs direct structured-profile comparison benchmark proves measurable accuracy gain with 0% cross-user leakage', async () => {
     const benchmark = runRagVsDirectComparisonBenchmark();
+    if (process.env.HITAI_WRITE_EVAL_REPORT === '1') {
+      const fs = await import('fs/promises');
+      const path = await import('path');
+      await fs.writeFile(
+        path.join(process.cwd(), 'docs', 'evals', 'RAG_VS_DIRECT_BENCHMARK.json'),
+        JSON.stringify(benchmark, null, 2),
+        'utf-8'
+      );
+    }
     expect(benchmark.totalCases).toBeGreaterThanOrEqual(8);
     expect(benchmark.crossUserLeakageRate).toBe(0);
     expect(benchmark.ragEnhancedAccuracy).toBeGreaterThan(
