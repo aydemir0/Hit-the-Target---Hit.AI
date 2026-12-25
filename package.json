@@ -14,11 +14,16 @@
     "@ai-sdk/anthropic": "^4.0.42",
     "@ai-sdk/groq": "^4.0.35",
     "@ai-sdk/react": "^4.0.82",
+    "@supabase/ssr": "^0.12.7",
+    "@supabase/supabase-js": "^2.121.0",
     "ai": "^7.0.79",
-    "next": "16.3.2",
+    "lucide-react": "^1.96.0",
+    "mammoth": "^1.13.1",
+    "next": "^16.5.3",
     "react": "19.2.8",
     "react-dom": "19.2.8",
-    "zod": "^4.4.3"
+    "unpdf": "^3.1.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.13.0",
@@ -33,7 +38,7 @@
     "@vitejs/plugin-react": "^6.1.0",
     "dotenv": "^17.4.2",
     "eslint": "^9",
-    "eslint-config-next": "16.3.2",
+    "eslint-config-next": "^16.5.3",
     "jsdom": "^30.0.1",
     "tailwindcss": "^4",
     "typescript": "^5",
