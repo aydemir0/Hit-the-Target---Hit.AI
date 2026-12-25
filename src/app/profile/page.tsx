@@ -36,15 +36,27 @@ function buildProfileFormValues(
     };
   }
   return {
-    fullName: prof.fullName || '',
-    targetRole: prof.targetRole || '',
-    experienceLevel: prof.experienceLevel || 'Unknown',
+    fullName: typeof prof.fullName === 'string' ? prof.fullName : '',
+    targetRole: typeof prof.targetRole === 'string' ? prof.targetRole : '',
+    experienceLevel:
+      typeof prof.experienceLevel === 'string' && prof.experienceLevel
+        ? prof.experienceLevel
+        : 'Unknown',
     yearsOfExperience:
-      prof.yearsOfExperience !== undefined ? String(prof.yearsOfExperience) : '',
-    summary: prof.summary || '',
-    skillsInput: (prof.skills || []).join(', '),
-    projectName: prof.projects?.[0]?.name || '',
-    projectEvidence: prof.projects?.[0]?.evidence || '',
+      typeof prof.yearsOfExperience === 'number' &&
+      Number.isFinite(prof.yearsOfExperience)
+        ? String(prof.yearsOfExperience)
+        : '',
+    summary: typeof prof.summary === 'string' ? prof.summary : '',
+    skillsInput: Array.isArray(prof.skills)
+      ? prof.skills.map(String).join(', ')
+      : '',
+    projectName:
+      typeof prof.projects?.[0]?.name === 'string' ? prof.projects[0].name : '',
+    projectEvidence:
+      typeof prof.projects?.[0]?.evidence === 'string'
+        ? prof.projects[0].evidence
+        : '',
   };
 }
 
@@ -52,6 +64,8 @@ export default function ProfileIntelligencePage() {
   const {
     account,
     customProfile,
+    rawCustomProfile,
+    profileNormalizationWarnings,
     isUsingDemoFixture,
     resumes,
     activeResume,
@@ -74,7 +88,8 @@ export default function ProfileIntelligencePage() {
   const [pendingFileName, setPendingFileName] = useState<string | undefined>();
   const [versionLabel, setVersionLabel] = useState('');
 
-  const currentProfileKey = JSON.stringify(customProfile ?? null);
+  // Populate editor from unshortened `rawCustomProfile` so users never silently lose saved characters
+  const currentProfileKey = JSON.stringify(rawCustomProfile ?? null);
   const [draft, setDraft] = useState<{
     accountId: string;
     profileKey: string;
@@ -87,7 +102,7 @@ export default function ProfileIntelligencePage() {
     draft.accountId === account.userId &&
     (draft.dirty || draft.profileKey === currentProfileKey)
       ? draft.values
-      : buildProfileFormValues(customProfile);
+      : buildProfileFormValues(rawCustomProfile);
 
   const {
     fullName,
@@ -116,6 +131,7 @@ export default function ProfileIntelligencePage() {
   };
 
   const [extractionNotes, setExtractionNotes] = useState<string[]>([]);
+  const [truncationWarnings, setTruncationWarnings] = useState<string[]>([]);
 
   // Semantic RAG Retrieval test query
   const [ragQuery, setRagQuery] = useState('');
@@ -157,11 +173,20 @@ export default function ProfileIntelligencePage() {
         throw new Error(json.error || 'Failed to parse resume document.');
       }
 
+      const warnings: string[] = Array.isArray(json.truncationWarnings)
+        ? json.truncationWarnings
+        : [];
+      const warningSet = new Set(warnings);
+      const notes: string[] = Array.isArray(json.extractionNotes)
+        ? json.extractionNotes.filter((n: string) => !warningSet.has(n))
+        : [];
+
       populateFormFromProfile(json.extractedProfile, true);
       setPendingRawText(json.document.cleanText);
       setPendingSourceType(json.document.sourceType);
       setPendingFileName(json.document.fileName);
-      setExtractionNotes(json.extractionNotes || []);
+      setTruncationWarnings(warnings);
+      setExtractionNotes(notes);
       setStatusBanner(
         `Extracted ${json.document.wordCount} words (${json.chunksPreview?.length ?? 0} semantic RAG chunks). Review and confirm the extracted fields below.`
       );
@@ -215,6 +240,8 @@ export default function ProfileIntelligencePage() {
       return;
     }
 
+    const hadCvTruncation = truncationWarnings.length > 0 && Boolean(pendingRawText.trim());
+
     const rawForRag =
       pendingRawText.trim() ||
       [
@@ -240,12 +267,17 @@ export default function ProfileIntelligencePage() {
         approveAndActivate: true,
       });
       setVersionLabel('');
+      setPendingRawText('');
+      setTruncationWarnings([]);
       setDraft(null);
       setStatusBanner(
-        `Saved & activated ${created.label} (v${created.versionNumber}) with ${created.chunkCount} tenant-isolated RAG vector chunk(s).`
+        `Saved & activated ${created.label} (v${created.versionNumber}) with ${created.chunkCount} tenant-isolated RAG vector chunk(s).${
+          hadCvTruncation ? ' Full unshortened CV text is preserved in this resume version.' : ''
+        }`
       );
     } else {
       saveCandidateProfile(updatedProfile);
+      setTruncationWarnings([]);
       setDraft(null);
       setStatusBanner('Candidate profile saved and activated.');
     }
@@ -265,6 +297,39 @@ export default function ProfileIntelligencePage() {
           Upload a PDF or DOCX resume (or paste CV text), review extracted facts, manage resume versions, and test user-isolated semantic retrieval.
         </p>
       </div>
+
+      {profileNormalizationWarnings.length > 0 && (
+        <div
+          data-testid="legacy-profile-limit-notice"
+          className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-foreground space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-semibold">
+              Your saved profile exceeds current field limits — your stored data has not been shortened.
+            </p>
+            {customProfile && (
+              <button
+                type="button"
+                onClick={() => {
+                  setParseError(null);
+                  populateFormFromProfile(customProfile, true);
+                }}
+                className="text-xs font-semibold px-3 py-1.5 rounded-md border border-border bg-card hover:bg-muted transition-colors"
+              >
+                Apply Schema-Fitted Shortening to Form
+              </button>
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Unrelated actions (such as adding job applications) keep your full saved profile intact in storage. While over the limit, AI tools use a shortened copy:
+          </p>
+          <ul className="list-disc pl-5 text-xs space-y-0.5">
+            {profileNormalizationWarnings.map((warning, idx) => (
+              <li key={idx}>{warning}</li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {statusBanner && (
         <div
@@ -398,6 +463,22 @@ export default function ProfileIntelligencePage() {
               HIT.AI never invents experience. Verify your extracted profile before using it in job decisions and cover letters.
             </p>
           </div>
+
+          {truncationWarnings.length > 0 && (
+            <div
+              data-testid="cv-truncation-warning"
+              className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-foreground space-y-1.5"
+            >
+              <p className="font-semibold">
+                Some extracted CV sections were shortened to fit structured profile field limits (your full CV text is still saved with the resume version and RAG chunks):
+              </p>
+              <ul className="list-disc pl-5 space-y-0.5">
+                {truncationWarnings.map((warning, idx) => (
+                  <li key={idx}>{warning}</li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {extractionNotes.length > 0 && (
             <ul className="rounded-lg bg-muted p-3 text-xs text-muted-foreground list-disc pl-5 space-y-1">

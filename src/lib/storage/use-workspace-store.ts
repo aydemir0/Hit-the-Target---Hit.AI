@@ -2,7 +2,10 @@
 
 import { useCallback, useSyncExternalStore } from 'react';
 import type { CandidateProfileInput } from '@/lib/ai/decision-engine';
-import { normalizeCandidateProfileForSchema } from '@/lib/ai/candidate-input-schema';
+import {
+  normalizeCandidateProfileWithReport,
+  type ProfileNormalizationReport,
+} from '@/lib/ai/candidate-input-schema';
 import { chunkResumeDocument } from '@/lib/rag/chunker';
 import {
   InMemoryTenantVectorStore,
@@ -113,11 +116,13 @@ let cachedParsedSnapshot: {
   account: WorkspaceAccount;
   accounts: WorkspaceAccount[];
   data: UserWorkspaceData;
+  profileNormalization: ProfileNormalizationReport | null;
   legacyCount: number;
 } = {
   account: DEFAULT_ACCOUNT,
   accounts: [DEFAULT_ACCOUNT],
   data: EMPTY_USER_DATA,
+  profileNormalization: null,
   legacyCount: 0,
 };
 
@@ -166,10 +171,13 @@ function readSnapshot() {
   if (rawUserData) {
     try {
       const parsed = JSON.parse(rawUserData) as Partial<UserWorkspaceData>;
+      // Preserve raw stored `parsed.profile` verbatim in `data.profile` so unrelated writes
+      // (job applications, analyses, milestones, etc.) never silently truncate stored profile text.
       data = {
-        profile: parsed.profile
-          ? normalizeCandidateProfileForSchema(parsed.profile)
-          : null,
+        profile:
+          parsed.profile && typeof parsed.profile === 'object'
+            ? parsed.profile
+            : null,
         resumes: Array.isArray(parsed.resumes) ? parsed.resumes : [],
         applications: Array.isArray(parsed.applications)
           ? parsed.applications
@@ -188,6 +196,10 @@ function readSnapshot() {
     }
   }
 
+  const profileNormalization = data.profile
+    ? normalizeCandidateProfileWithReport(data.profile)
+    : null;
+
   let legacyCount = 0;
   if (rawLegacy) {
     try {
@@ -201,7 +213,13 @@ function readSnapshot() {
   }
 
   cachedRawSnapshot = composite;
-  cachedParsedSnapshot = { account, accounts, data, legacyCount };
+  cachedParsedSnapshot = {
+    account,
+    accounts,
+    data,
+    profileNormalization,
+    legacyCount,
+  };
   return cachedParsedSnapshot;
 }
 
@@ -229,11 +247,16 @@ export function useWorkspaceStore() {
     getServerSnapshot
   );
 
-  const { account, accounts, data, legacyCount } = snapshot;
+  const { account, accounts, data, profileNormalization, legacyCount } =
+    snapshot;
+  const normalizedCustomProfile = profileNormalization?.profile ?? null;
   const activeProfile: CandidateProfileInput =
-    data.profile ?? DEMO_FIXTURE_PROFILE;
+    normalizedCustomProfile ?? DEMO_FIXTURE_PROFILE;
   const isUsingDemoFixture = data.profile === null;
   const activeResume = data.resumes.find((r) => r.isActive) ?? data.resumes[0] ?? null;
+  const profileNormalizationWarnings = profileNormalization?.adjustments ?? [];
+  const isProfileNormalizedForAi = Boolean(profileNormalization?.wasModified);
+  const isProfileTruncatedForAi = Boolean(profileNormalization?.wasTruncated);
 
   const saveCandidateProfile = useCallback(
     (profile: CandidateProfileInput) => {
@@ -313,10 +336,10 @@ export function useWorkspaceStore() {
       }));
       writeUserData(account.userId, {
         ...current,
-        profile: normalizeCandidateProfileForSchema({
+        profile: {
           ...target.extractedProfile,
           isDemoFixture: false,
-        }),
+        },
         resumes: updated,
       });
     },
@@ -543,7 +566,11 @@ export function useWorkspaceStore() {
     account,
     accounts,
     activeProfile,
-    customProfile: data.profile,
+    customProfile: normalizedCustomProfile,
+    rawCustomProfile: data.profile,
+    profileNormalizationWarnings,
+    isProfileNormalizedForAi,
+    isProfileTruncatedForAi,
     isUsingDemoFixture,
     resumes: data.resumes,
     activeResume,

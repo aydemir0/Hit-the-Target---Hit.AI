@@ -152,10 +152,9 @@ export function deriveShortTitle(text: string, maxLength: number): string {
   return truncateTextOnWordBoundary(clean, maxLength);
 }
 
-function mergePreservedText(
+function buildCombinedPreservedText(
   preservedParts: Array<string | undefined>,
-  existingDetail: string | undefined,
-  maxLength: number
+  existingDetail: string | undefined
 ): string | undefined {
   const existing = existingDetail?.replace(/\s+/g, ' ').trim() || '';
   const additions: string[] = [];
@@ -169,200 +168,461 @@ function mergePreservedText(
   }
 
   const combined = [...additions, ...(existing ? [existing] : [])].join(' — ');
-  if (!combined) return undefined;
-  return truncateTextOnWordBoundary(combined, maxLength);
+  return combined || undefined;
 }
+
+export interface ProfileNormalizationReport {
+  profile: CandidateProfileInput;
+  wasModified: boolean;
+  /** True when text was shortened or items were dropped (not merely split from a long title into evidence/description). */
+  wasTruncated: boolean;
+  adjustments: string[];
+}
+
+const VALID_WORK_MODES = new Set([
+  'remote-only',
+  'hybrid',
+  'onsite',
+  'flexible',
+]);
 
 /**
  * Normalizes a candidate profile so it satisfies `candidateProfileInputSchema`
- * while preserving full text from oversized title fields in `evidence` or `description`.
- * Valid profiles are returned unchanged.
+ * and returns a structured report detailing every shortened or adjusted field.
+ * Valid profiles are returned unchanged with `wasModified: false`.
  */
-export function normalizeCandidateProfileForSchema(
+export function normalizeCandidateProfileWithReport(
   profile: CandidateProfileInput
-): CandidateProfileInput {
+): ProfileNormalizationReport {
   if (candidateProfileInputSchema.safeParse(profile).success) {
-    return profile;
+    return {
+      profile,
+      wasModified: false,
+      wasTruncated: false,
+      adjustments: [],
+    };
+  }
+
+  const adjustments: string[] = [];
+  let wasTruncated = false;
+
+  const rawFullName = profile.fullName?.replace(/\s+/g, ' ').trim();
+  const fullName =
+    profile.fullName !== undefined
+      ? deriveShortTitle(profile.fullName, CANDIDATE_PROFILE_LIMITS.fullName)
+      : undefined;
+  if (rawFullName && fullName && rawFullName.length > CANDIDATE_PROFILE_LIMITS.fullName) {
+    wasTruncated = true;
+    adjustments.push(
+      `Full Name shortened from ${rawFullName.length} to ${fullName.length} characters (limit: ${CANDIDATE_PROFILE_LIMITS.fullName}).`
+    );
+  }
+
+  const rawTargetRole = profile.targetRole?.replace(/\s+/g, ' ').trim();
+  const targetRole =
+    profile.targetRole !== undefined
+      ? deriveShortTitle(profile.targetRole, CANDIDATE_PROFILE_LIMITS.targetRole)
+      : undefined;
+  if (
+    rawTargetRole &&
+    targetRole &&
+    rawTargetRole.length > CANDIDATE_PROFILE_LIMITS.targetRole
+  ) {
+    wasTruncated = true;
+    adjustments.push(
+      `Target Role shortened from ${rawTargetRole.length} to ${targetRole.length} characters (limit: ${CANDIDATE_PROFILE_LIMITS.targetRole}).`
+    );
+  }
+
+  const rawSummary = profile.summary?.replace(/\s+/g, ' ').trim();
+  const summary =
+    profile.summary !== undefined
+      ? truncateTextOnWordBoundary(profile.summary, CANDIDATE_PROFILE_LIMITS.summary)
+      : undefined;
+  if (rawSummary && summary && rawSummary.length > CANDIDATE_PROFILE_LIMITS.summary) {
+    wasTruncated = true;
+    adjustments.push(
+      `Professional Summary shortened from ${rawSummary.length} to ${summary.length} characters (limit: ${CANDIDATE_PROFILE_LIMITS.summary}).`
+    );
+  }
+
+  const rawExperienceLevel = profile.experienceLevel?.replace(/\s+/g, ' ').trim();
+  const experienceLevel =
+    profile.experienceLevel !== undefined
+      ? truncateTextOnWordBoundary(
+          profile.experienceLevel,
+          CANDIDATE_PROFILE_LIMITS.experienceLevel
+        )
+      : undefined;
+  if (
+    rawExperienceLevel &&
+    experienceLevel &&
+    rawExperienceLevel.length > CANDIDATE_PROFILE_LIMITS.experienceLevel
+  ) {
+    wasTruncated = true;
+    adjustments.push(
+      `Seniority Level shortened from ${rawExperienceLevel.length} to ${experienceLevel.length} characters (limit: ${CANDIDATE_PROFILE_LIMITS.experienceLevel}).`
+    );
+  }
+
+  let yearsOfExperience: number | undefined;
+  if (
+    typeof profile.yearsOfExperience === 'number' &&
+    Number.isFinite(profile.yearsOfExperience)
+  ) {
+    yearsOfExperience = Math.min(
+      CANDIDATE_PROFILE_LIMITS.yearsOfExperienceMax,
+      Math.max(
+        CANDIDATE_PROFILE_LIMITS.yearsOfExperienceMin,
+        profile.yearsOfExperience
+      )
+    );
+    if (yearsOfExperience !== profile.yearsOfExperience) {
+      wasTruncated = true;
+      adjustments.push(
+        `Verified Years of Experience clamped from ${profile.yearsOfExperience} to ${yearsOfExperience} (allowed: ${CANDIDATE_PROFILE_LIMITS.yearsOfExperienceMin}–${CANDIDATE_PROFILE_LIMITS.yearsOfExperienceMax}).`
+      );
+    }
+  }
+
+  let skills: string[] | undefined;
+  if (Array.isArray(profile.skills)) {
+    let shortenedSkillCount = 0;
+    const cleaned = profile.skills
+      .map((s) => {
+        const raw = String(s).replace(/\s+/g, ' ').trim();
+        if (raw.length > CANDIDATE_PROFILE_LIMITS.skillItem) {
+          shortenedSkillCount += 1;
+        }
+        return truncateTextOnWordBoundary(raw, CANDIDATE_PROFILE_LIMITS.skillItem);
+      })
+      .filter(Boolean);
+    if (shortenedSkillCount > 0) {
+      wasTruncated = true;
+      adjustments.push(
+        `${shortenedSkillCount} skill item(s) shortened to ${CANDIDATE_PROFILE_LIMITS.skillItem} characters.`
+      );
+    }
+    if (cleaned.length > CANDIDATE_PROFILE_LIMITS.skillsMaxItems) {
+      wasTruncated = true;
+      adjustments.push(
+        `Verified Skills trimmed from ${cleaned.length} to ${CANDIDATE_PROFILE_LIMITS.skillsMaxItems} items (limit: ${CANDIDATE_PROFILE_LIMITS.skillsMaxItems}).`
+      );
+    }
+    skills = cleaned.slice(0, CANDIDATE_PROFILE_LIMITS.skillsMaxItems);
+  }
+
+  let excludedSkills: string[] | undefined;
+  if (Array.isArray(profile.excludedSkills)) {
+    let shortenedCount = 0;
+    const cleaned = profile.excludedSkills
+      .map((s) => {
+        const raw = String(s).replace(/\s+/g, ' ').trim();
+        if (raw.length > CANDIDATE_PROFILE_LIMITS.skillItem) shortenedCount += 1;
+        return truncateTextOnWordBoundary(raw, CANDIDATE_PROFILE_LIMITS.skillItem);
+      })
+      .filter(Boolean);
+    if (shortenedCount > 0) {
+      wasTruncated = true;
+      adjustments.push(
+        `${shortenedCount} excluded skill item(s) shortened to ${CANDIDATE_PROFILE_LIMITS.skillItem} characters.`
+      );
+    }
+    if (cleaned.length > CANDIDATE_PROFILE_LIMITS.excludedSkillsMaxItems) {
+      wasTruncated = true;
+      adjustments.push(
+        `Excluded Skills trimmed from ${cleaned.length} to ${CANDIDATE_PROFILE_LIMITS.excludedSkillsMaxItems} items (limit: ${CANDIDATE_PROFILE_LIMITS.excludedSkillsMaxItems}).`
+      );
+    }
+    excludedSkills = cleaned.slice(0, CANDIDATE_PROFILE_LIMITS.excludedSkillsMaxItems);
+  }
+
+  let constraints: string[] | undefined;
+  if (Array.isArray(profile.constraints)) {
+    let shortenedCount = 0;
+    const cleaned = profile.constraints
+      .map((c) => {
+        const raw = String(c).replace(/\s+/g, ' ').trim();
+        if (raw.length > CANDIDATE_PROFILE_LIMITS.constraintItem) shortenedCount += 1;
+        return truncateTextOnWordBoundary(raw, CANDIDATE_PROFILE_LIMITS.constraintItem);
+      })
+      .filter(Boolean);
+    if (shortenedCount > 0) {
+      wasTruncated = true;
+      adjustments.push(
+        `${shortenedCount} constraint item(s) shortened to ${CANDIDATE_PROFILE_LIMITS.constraintItem} characters.`
+      );
+    }
+    if (cleaned.length > CANDIDATE_PROFILE_LIMITS.constraintsMaxItems) {
+      wasTruncated = true;
+      adjustments.push(
+        `Constraints trimmed from ${cleaned.length} to ${CANDIDATE_PROFILE_LIMITS.constraintsMaxItems} items (limit: ${CANDIDATE_PROFILE_LIMITS.constraintsMaxItems}).`
+      );
+    }
+    constraints = cleaned.slice(0, CANDIDATE_PROFILE_LIMITS.constraintsMaxItems);
+  }
+
+  const workModePreference =
+    profile.workModePreference && VALID_WORK_MODES.has(profile.workModePreference)
+      ? profile.workModePreference
+      : undefined;
+  if (profile.workModePreference !== undefined && workModePreference === undefined) {
+    adjustments.push('Unsupported work mode preference value was cleared.');
+  }
+
+  let experiences: CandidateProfileInput['experiences'];
+  if (Array.isArray(profile.experiences)) {
+    if (profile.experiences.length > CANDIDATE_PROFILE_LIMITS.experiencesMaxItems) {
+      wasTruncated = true;
+      adjustments.push(
+        `Experiences trimmed from ${profile.experiences.length} to ${CANDIDATE_PROFILE_LIMITS.experiencesMaxItems} entries (limit: ${CANDIDATE_PROFILE_LIMITS.experiencesMaxItems}).`
+      );
+    }
+    experiences = profile.experiences
+      .slice(0, CANDIDATE_PROFILE_LIMITS.experiencesMaxItems)
+      .map((exp, idx) => {
+        const rawRole = exp.role?.replace(/\s+/g, ' ').trim();
+        const rawCompany = exp.company?.replace(/\s+/g, ' ').trim();
+        const rawDuration = exp.duration?.replace(/\s+/g, ' ').trim();
+
+        const overflowParts: Array<string | undefined> = [];
+        const role =
+          rawRole && rawRole.length > CANDIDATE_PROFILE_LIMITS.experienceRole
+            ? (overflowParts.push(rawRole),
+              deriveShortTitle(rawRole, CANDIDATE_PROFILE_LIMITS.experienceRole))
+            : rawRole;
+        const company =
+          rawCompany && rawCompany.length > CANDIDATE_PROFILE_LIMITS.experienceCompany
+            ? (overflowParts.push(rawCompany),
+              deriveShortTitle(rawCompany, CANDIDATE_PROFILE_LIMITS.experienceCompany))
+            : rawCompany;
+        const duration =
+          rawDuration && rawDuration.length > CANDIDATE_PROFILE_LIMITS.experienceDuration
+            ? (overflowParts.push(rawDuration),
+              truncateTextOnWordBoundary(
+                rawDuration,
+                CANDIDATE_PROFILE_LIMITS.experienceDuration
+              ))
+            : rawDuration;
+
+        const combinedDesc = buildCombinedPreservedText(overflowParts, exp.description);
+        const description = combinedDesc
+          ? truncateTextOnWordBoundary(
+              combinedDesc,
+              CANDIDATE_PROFILE_LIMITS.experienceDescription
+            )
+          : undefined;
+
+        if (
+          combinedDesc &&
+          description &&
+          combinedDesc.length > CANDIDATE_PROFILE_LIMITS.experienceDescription
+        ) {
+          wasTruncated = true;
+          adjustments.push(
+            `Experience #${idx + 1} description shortened from ${combinedDesc.length} to ${description.length} characters (limit: ${CANDIDATE_PROFILE_LIMITS.experienceDescription}).`
+          );
+        } else if (overflowParts.length > 0) {
+          adjustments.push(
+            `Experience #${idx + 1} header shortened to fit title limits (full text preserved in description).`
+          );
+        }
+
+        return {
+          ...exp,
+          role: role || undefined,
+          company: company || undefined,
+          duration: duration || undefined,
+          description,
+        };
+      });
+  }
+
+  let projects: CandidateProfileInput['projects'];
+  if (Array.isArray(profile.projects)) {
+    if (profile.projects.length > CANDIDATE_PROFILE_LIMITS.projectsMaxItems) {
+      wasTruncated = true;
+      adjustments.push(
+        `Projects trimmed from ${profile.projects.length} to ${CANDIDATE_PROFILE_LIMITS.projectsMaxItems} entries (limit: ${CANDIDATE_PROFILE_LIMITS.projectsMaxItems}).`
+      );
+    }
+    projects = profile.projects
+      .slice(0, CANDIDATE_PROFILE_LIMITS.projectsMaxItems)
+      .map((proj, idx) => {
+        const rawName = proj.name?.replace(/\s+/g, ' ').trim();
+        const isNameLong =
+          Boolean(rawName) &&
+          (rawName?.length ?? 0) > CANDIDATE_PROFILE_LIMITS.projectName;
+
+        const name = isNameLong
+          ? deriveShortTitle(rawName!, CANDIDATE_PROFILE_LIMITS.projectName)
+          : rawName;
+
+        const combinedEvidence = buildCombinedPreservedText(
+          isNameLong ? [rawName] : [],
+          proj.evidence
+        );
+        const evidence = combinedEvidence
+          ? truncateTextOnWordBoundary(
+              combinedEvidence,
+              CANDIDATE_PROFILE_LIMITS.projectEvidence
+            )
+          : undefined;
+
+        if (
+          combinedEvidence &&
+          evidence &&
+          combinedEvidence.length > CANDIDATE_PROFILE_LIMITS.projectEvidence
+        ) {
+          wasTruncated = true;
+          adjustments.push(
+            `Project #${idx + 1} evidence shortened from ${combinedEvidence.length} to ${evidence.length} characters (limit: ${CANDIDATE_PROFILE_LIMITS.projectEvidence}).`
+          );
+        } else if (isNameLong && rawName && name) {
+          adjustments.push(
+            `Project #${idx + 1} title shortened from ${rawName.length} to ${name.length} characters (full text preserved in evidence).`
+          );
+        }
+
+        const rawDesc = proj.description?.replace(/\s+/g, ' ').trim();
+        const description =
+          proj.description !== undefined
+            ? truncateTextOnWordBoundary(
+                proj.description,
+                CANDIDATE_PROFILE_LIMITS.projectDescription
+              )
+            : undefined;
+        if (rawDesc && description && rawDesc.length > CANDIDATE_PROFILE_LIMITS.projectDescription) {
+          wasTruncated = true;
+          adjustments.push(
+            `Project #${idx + 1} description shortened from ${rawDesc.length} to ${description.length} characters (limit: ${CANDIDATE_PROFILE_LIMITS.projectDescription}).`
+          );
+        }
+
+        let technologies: string[] | undefined;
+        if (Array.isArray(proj.technologies)) {
+          let shortenedTechs = 0;
+          const cleanedTechs = proj.technologies
+            .map((t) => {
+              const rawTech = String(t).replace(/\s+/g, ' ').trim();
+              if (rawTech.length > CANDIDATE_PROFILE_LIMITS.projectTechnologyItem) {
+                shortenedTechs += 1;
+              }
+              return truncateTextOnWordBoundary(
+                rawTech,
+                CANDIDATE_PROFILE_LIMITS.projectTechnologyItem
+              );
+            })
+            .filter(Boolean);
+          if (
+            shortenedTechs > 0 ||
+            cleanedTechs.length > CANDIDATE_PROFILE_LIMITS.projectTechnologiesMaxItems
+          ) {
+            wasTruncated = true;
+            adjustments.push(
+              `Project #${idx + 1} technologies trimmed to fit schema limits.`
+            );
+          }
+          technologies = cleanedTechs.slice(
+            0,
+            CANDIDATE_PROFILE_LIMITS.projectTechnologiesMaxItems
+          );
+        }
+
+        return {
+          ...proj,
+          name: name || undefined,
+          evidence,
+          description,
+          technologies,
+        };
+      });
+  }
+
+  let education: CandidateProfileInput['education'];
+  if (Array.isArray(profile.education)) {
+    if (profile.education.length > CANDIDATE_PROFILE_LIMITS.educationMaxItems) {
+      wasTruncated = true;
+      adjustments.push(
+        `Education trimmed from ${profile.education.length} to ${CANDIDATE_PROFILE_LIMITS.educationMaxItems} entries (limit: ${CANDIDATE_PROFILE_LIMITS.educationMaxItems}).`
+      );
+    }
+    education = profile.education
+      .slice(0, CANDIDATE_PROFILE_LIMITS.educationMaxItems)
+      .map((edu, idx) => {
+        const rawDegree = edu.degree?.replace(/\s+/g, ' ').trim();
+        const rawInst = edu.institution?.replace(/\s+/g, ' ').trim();
+        const rawYear = edu.year?.replace(/\s+/g, ' ').trim();
+
+        const degree = edu.degree
+          ? deriveShortTitle(edu.degree, CANDIDATE_PROFILE_LIMITS.educationDegree)
+          : undefined;
+        const institution = edu.institution
+          ? deriveShortTitle(
+              edu.institution,
+              CANDIDATE_PROFILE_LIMITS.educationInstitution
+            )
+          : undefined;
+        const year = edu.year
+          ? truncateTextOnWordBoundary(edu.year, CANDIDATE_PROFILE_LIMITS.educationYear)
+          : undefined;
+
+        if (
+          (rawDegree && rawDegree.length > CANDIDATE_PROFILE_LIMITS.educationDegree) ||
+          (rawInst && rawInst.length > CANDIDATE_PROFILE_LIMITS.educationInstitution) ||
+          (rawYear && rawYear.length > CANDIDATE_PROFILE_LIMITS.educationYear)
+        ) {
+          wasTruncated = true;
+          adjustments.push(
+            `Education #${idx + 1} fields shortened to fit schema limits.`
+          );
+        }
+
+        return {
+          ...edu,
+          degree,
+          institution,
+          year,
+        };
+      });
   }
 
   const normalized: CandidateProfileInput = {
     ...profile,
-    fullName:
-      profile.fullName !== undefined
-        ? deriveShortTitle(profile.fullName, CANDIDATE_PROFILE_LIMITS.fullName)
-        : undefined,
-    targetRole:
-      profile.targetRole !== undefined
-        ? deriveShortTitle(profile.targetRole, CANDIDATE_PROFILE_LIMITS.targetRole)
-        : undefined,
-    summary:
-      profile.summary !== undefined
-        ? truncateTextOnWordBoundary(profile.summary, CANDIDATE_PROFILE_LIMITS.summary)
-        : undefined,
-    experienceLevel:
-      profile.experienceLevel !== undefined
-        ? truncateTextOnWordBoundary(
-            profile.experienceLevel,
-            CANDIDATE_PROFILE_LIMITS.experienceLevel
-          )
-        : undefined,
-    yearsOfExperience:
-      typeof profile.yearsOfExperience === 'number' &&
-      Number.isFinite(profile.yearsOfExperience)
-        ? Math.min(
-            CANDIDATE_PROFILE_LIMITS.yearsOfExperienceMax,
-            Math.max(
-              CANDIDATE_PROFILE_LIMITS.yearsOfExperienceMin,
-              profile.yearsOfExperience
-            )
-          )
-        : undefined,
-    skills: Array.isArray(profile.skills)
-      ? profile.skills
-          .map((s) => truncateTextOnWordBoundary(String(s), CANDIDATE_PROFILE_LIMITS.skillItem))
-          .filter(Boolean)
-          .slice(0, CANDIDATE_PROFILE_LIMITS.skillsMaxItems)
-      : undefined,
-    excludedSkills: Array.isArray(profile.excludedSkills)
-      ? profile.excludedSkills
-          .map((s) => truncateTextOnWordBoundary(String(s), CANDIDATE_PROFILE_LIMITS.skillItem))
-          .filter(Boolean)
-          .slice(0, CANDIDATE_PROFILE_LIMITS.excludedSkillsMaxItems)
-      : undefined,
-    constraints: Array.isArray(profile.constraints)
-      ? profile.constraints
-          .map((c) =>
-            truncateTextOnWordBoundary(String(c), CANDIDATE_PROFILE_LIMITS.constraintItem)
-          )
-          .filter(Boolean)
-          .slice(0, CANDIDATE_PROFILE_LIMITS.constraintsMaxItems)
-      : undefined,
-    experiences: Array.isArray(profile.experiences)
-      ? profile.experiences
-          .slice(0, CANDIDATE_PROFILE_LIMITS.experiencesMaxItems)
-          .map((exp) => {
-            const rawRole = exp.role?.replace(/\s+/g, ' ').trim();
-            const rawCompany = exp.company?.replace(/\s+/g, ' ').trim();
-            const rawDuration = exp.duration?.replace(/\s+/g, ' ').trim();
-
-            const overflowParts: Array<string | undefined> = [];
-            const role =
-              rawRole && rawRole.length > CANDIDATE_PROFILE_LIMITS.experienceRole
-                ? (overflowParts.push(rawRole),
-                  deriveShortTitle(rawRole, CANDIDATE_PROFILE_LIMITS.experienceRole))
-                : rawRole;
-            const company =
-              rawCompany && rawCompany.length > CANDIDATE_PROFILE_LIMITS.experienceCompany
-                ? (overflowParts.push(rawCompany),
-                  deriveShortTitle(rawCompany, CANDIDATE_PROFILE_LIMITS.experienceCompany))
-                : rawCompany;
-            const duration =
-              rawDuration && rawDuration.length > CANDIDATE_PROFILE_LIMITS.experienceDuration
-                ? (overflowParts.push(rawDuration),
-                  truncateTextOnWordBoundary(
-                    rawDuration,
-                    CANDIDATE_PROFILE_LIMITS.experienceDuration
-                  ))
-                : rawDuration;
-
-            const description = mergePreservedText(
-              overflowParts,
-              exp.description,
-              CANDIDATE_PROFILE_LIMITS.experienceDescription
-            );
-
-            return {
-              ...exp,
-              role: role || undefined,
-              company: company || undefined,
-              duration: duration || undefined,
-              description,
-            };
-          })
-      : undefined,
-    projects: Array.isArray(profile.projects)
-      ? profile.projects
-          .slice(0, CANDIDATE_PROFILE_LIMITS.projectsMaxItems)
-          .map((proj) => {
-            const rawName = proj.name?.replace(/\s+/g, ' ').trim();
-            const isNameLong =
-              Boolean(rawName) &&
-              (rawName?.length ?? 0) > CANDIDATE_PROFILE_LIMITS.projectName;
-
-            const name = isNameLong
-              ? deriveShortTitle(rawName!, CANDIDATE_PROFILE_LIMITS.projectName)
-              : rawName;
-
-            const evidence = mergePreservedText(
-              isNameLong ? [rawName] : [],
-              proj.evidence,
-              CANDIDATE_PROFILE_LIMITS.projectEvidence
-            );
-
-            const description =
-              proj.description !== undefined
-                ? truncateTextOnWordBoundary(
-                    proj.description,
-                    CANDIDATE_PROFILE_LIMITS.projectDescription
-                  )
-                : undefined;
-
-            const technologies = Array.isArray(proj.technologies)
-              ? proj.technologies
-                  .map((t) =>
-                    truncateTextOnWordBoundary(
-                      String(t),
-                      CANDIDATE_PROFILE_LIMITS.projectTechnologyItem
-                    )
-                  )
-                  .filter(Boolean)
-                  .slice(0, CANDIDATE_PROFILE_LIMITS.projectTechnologiesMaxItems)
-              : undefined;
-
-            return {
-              ...proj,
-              name: name || undefined,
-              evidence,
-              description,
-              technologies,
-            };
-          })
-      : undefined,
-    education: Array.isArray(profile.education)
-      ? profile.education
-          .slice(0, CANDIDATE_PROFILE_LIMITS.educationMaxItems)
-          .map((edu) => ({
-            ...edu,
-            degree: edu.degree
-              ? deriveShortTitle(edu.degree, CANDIDATE_PROFILE_LIMITS.educationDegree)
-              : undefined,
-            institution: edu.institution
-              ? deriveShortTitle(
-                  edu.institution,
-                  CANDIDATE_PROFILE_LIMITS.educationInstitution
-                )
-              : undefined,
-            year: edu.year
-              ? truncateTextOnWordBoundary(edu.year, CANDIDATE_PROFILE_LIMITS.educationYear)
-              : undefined,
-          }))
-      : undefined,
+    fullName,
+    targetRole,
+    summary,
+    experienceLevel,
+    yearsOfExperience,
+    skills,
+    excludedSkills,
+    constraints,
+    workModePreference,
+    experiences,
+    projects,
+    education,
   };
 
   if (Array.isArray(profile.resumeChunks)) {
     const fittedChunks: NonNullable<CandidateProfileInput['resumeChunks']> = [];
     let totalChars = 0;
+    let chunksAdjusted = profile.resumeChunks.length > MAX_RAG_CHUNKS;
     for (const chunk of profile.resumeChunks.slice(0, MAX_RAG_CHUNKS)) {
       const id = truncateTextOnWordBoundary(String(chunk.id || 'chunk'), 128) || 'chunk';
       const source = chunk.source
         ? truncateTextOnWordBoundary(String(chunk.source), 300)
         : undefined;
       const remaining = MAX_RAG_CHUNKS_TOTAL_CHARS - totalChars - (source?.length ?? 0);
-      if (remaining <= 0) break;
-      const content = truncateTextOnWordBoundary(
-        String(chunk.content || ''),
-        Math.min(MAX_RAG_CHUNK_CONTENT_CHARS, remaining)
-      );
+      if (remaining <= 0) {
+        chunksAdjusted = true;
+        break;
+      }
+      const rawContent = String(chunk.content || '').replace(/\s+/g, ' ').trim();
+      const maxChunkLen = Math.min(MAX_RAG_CHUNK_CONTENT_CHARS, remaining);
+      if (rawContent.length > maxChunkLen) {
+        chunksAdjusted = true;
+      }
+      const content = truncateTextOnWordBoundary(rawContent, maxChunkLen);
       if (!content) continue;
       totalChars += content.length + (source?.length ?? 0);
       fittedChunks.push({
@@ -375,13 +635,21 @@ export function normalizeCandidateProfileForSchema(
             : undefined,
       });
     }
+    if (chunksAdjusted) {
+      wasTruncated = true;
+      adjustments.push(
+        `Embedded resume chunks trimmed to fit ${MAX_RAG_CHUNKS}-chunk / ${MAX_RAG_CHUNKS_TOTAL_CHARS}-character limit.`
+      );
+    }
     normalized.resumeChunks = fittedChunks;
   }
 
   // Enforce total serialized profile size cap if still exceeded
+  let totalCapTriggered = false;
   if (JSON.stringify(normalized).length > MAX_CANDIDATE_PROFILE_TOTAL_CHARS) {
     if (normalized.resumeChunks && normalized.resumeChunks.length > 0) {
       normalized.resumeChunks = [];
+      totalCapTriggered = true;
     }
   }
   const caps = [1200, 800, 400, 200];
@@ -389,6 +657,7 @@ export function normalizeCandidateProfileForSchema(
     if (JSON.stringify(normalized).length <= MAX_CANDIDATE_PROFILE_TOTAL_CHARS) {
       break;
     }
+    totalCapTriggered = true;
     if (normalized.summary && normalized.summary.length > cap) {
       normalized.summary = truncateTextOnWordBoundary(normalized.summary, cap);
     }
@@ -417,6 +686,7 @@ export function normalizeCandidateProfileForSchema(
     JSON.stringify(normalized).length > MAX_CANDIDATE_PROFILE_TOTAL_CHARS &&
     ((normalized.projects?.length ?? 0) > 1 || (normalized.experiences?.length ?? 0) > 1)
   ) {
+    totalCapTriggered = true;
     if ((normalized.projects?.length ?? 0) > (normalized.experiences?.length ?? 0)) {
       normalized.projects = normalized.projects?.slice(0, -1);
     } else {
@@ -424,7 +694,34 @@ export function normalizeCandidateProfileForSchema(
     }
   }
 
-  return normalized;
+  if (totalCapTriggered) {
+    wasTruncated = true;
+    adjustments.push(
+      `Profile fields were further condensed to fit the ${MAX_CANDIDATE_PROFILE_TOTAL_CHARS}-character total profile size limit.`
+    );
+  }
+
+  if (adjustments.length === 0) {
+    adjustments.push('Profile structure was normalized to match current validation rules.');
+  }
+
+  return {
+    profile: normalized,
+    wasModified: true,
+    wasTruncated,
+    adjustments,
+  };
+}
+
+/**
+ * Normalizes a candidate profile so it satisfies `candidateProfileInputSchema`
+ * while preserving full text from oversized title fields in `evidence` or `description`.
+ * Valid profiles are returned unchanged.
+ */
+export function normalizeCandidateProfileForSchema(
+  profile: CandidateProfileInput
+): CandidateProfileInput {
+  return normalizeCandidateProfileWithReport(profile).profile;
 }
 
 function describeValidationPath(path: ReadonlyArray<PropertyKey>): string {

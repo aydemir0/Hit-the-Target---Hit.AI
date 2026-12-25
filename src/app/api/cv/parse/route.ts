@@ -119,6 +119,7 @@ export async function POST(req: Request) {
         extractedProfile: extracted.profile,
         reviewStatus: extracted.reviewStatus,
         extractionNotes: extracted.extractionNotes,
+        truncationWarnings: extracted.truncationWarnings,
         chunksPreview: previewChunks,
       },
       { headers: { 'x-correlation-id': correlationId } }
