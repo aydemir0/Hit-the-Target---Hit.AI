@@ -2,6 +2,7 @@
 
 import { useCallback, useSyncExternalStore } from 'react';
 import type { CandidateProfileInput } from '@/lib/ai/decision-engine';
+import { normalizeCandidateProfileForSchema } from '@/lib/ai/candidate-input-schema';
 import { chunkResumeDocument } from '@/lib/rag/chunker';
 import {
   InMemoryTenantVectorStore,
@@ -166,7 +167,9 @@ function readSnapshot() {
     try {
       const parsed = JSON.parse(rawUserData) as Partial<UserWorkspaceData>;
       data = {
-        profile: parsed.profile ?? null,
+        profile: parsed.profile
+          ? normalizeCandidateProfileForSchema(parsed.profile)
+          : null,
         resumes: Array.isArray(parsed.resumes) ? parsed.resumes : [],
         applications: Array.isArray(parsed.applications)
           ? parsed.applications
@@ -310,7 +313,10 @@ export function useWorkspaceStore() {
       }));
       writeUserData(account.userId, {
         ...current,
-        profile: { ...target.extractedProfile, isDemoFixture: false },
+        profile: normalizeCandidateProfileForSchema({
+          ...target.extractedProfile,
+          isDemoFixture: false,
+        }),
         resumes: updated,
       });
     },

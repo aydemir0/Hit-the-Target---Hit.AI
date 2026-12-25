@@ -1,5 +1,11 @@
 import type { CandidateProfileInput } from '@/lib/ai/decision-engine';
 import {
+  CANDIDATE_PROFILE_LIMITS,
+  deriveShortTitle,
+  normalizeCandidateProfileForSchema,
+  truncateTextOnWordBoundary,
+} from '@/lib/ai/candidate-input-schema';
+import {
   detectSeniorityLevel,
   extractMatchingTechnologies,
   extractMinYearsExperience,
@@ -89,7 +95,10 @@ export function extractStructuredProfileFromText(
 
   const summary =
     sections.summary.length > 0
-      ? sections.summary.join(' ').slice(0, 600)
+      ? truncateTextOnWordBoundary(
+          sections.summary.join(' '),
+          CANDIDATE_PROFILE_LIMITS.summary
+        )
       : undefined;
 
   const experiences: NonNullable<CandidateProfileInput['experiences']> = [];
@@ -101,6 +110,51 @@ export function extractStructuredProfileFromText(
       bullets: string[];
     } | null = null;
 
+    const pushActiveExperience = (
+      entry: NonNullable<typeof activeRole>
+    ) => {
+      const rawRole = entry.role?.trim();
+      const rawCompany = entry.company?.trim();
+      const rawDuration = entry.duration?.trim();
+      const overflow: string[] = [];
+
+      const role =
+        rawRole && rawRole.length > CANDIDATE_PROFILE_LIMITS.experienceRole
+          ? (overflow.push(rawRole),
+            deriveShortTitle(rawRole, CANDIDATE_PROFILE_LIMITS.experienceRole))
+          : rawRole;
+      const company =
+        rawCompany && rawCompany.length > CANDIDATE_PROFILE_LIMITS.experienceCompany
+          ? (overflow.push(rawCompany),
+            deriveShortTitle(rawCompany, CANDIDATE_PROFILE_LIMITS.experienceCompany))
+          : rawCompany;
+      const duration =
+        rawDuration && rawDuration.length > CANDIDATE_PROFILE_LIMITS.experienceDuration
+          ? (overflow.push(rawDuration),
+            truncateTextOnWordBoundary(
+              rawDuration,
+              CANDIDATE_PROFILE_LIMITS.experienceDuration
+            ))
+          : rawDuration;
+
+      const bulletsText = entry.bullets.join(' ').trim();
+      const combinedDescription = [...overflow, ...(bulletsText ? [bulletsText] : [])].join(
+        ' — '
+      );
+
+      experiences.push({
+        role,
+        company,
+        duration,
+        description: combinedDescription
+          ? truncateTextOnWordBoundary(
+              combinedDescription,
+              CANDIDATE_PROFILE_LIMITS.experienceDescription
+            )
+          : '',
+      });
+    };
+
     for (const line of sections.experience) {
       if (/^[-•*]/.test(line)) {
         if (!activeRole) {
@@ -109,12 +163,7 @@ export function extractStructuredProfileFromText(
         activeRole.bullets.push(line.replace(/^[-•*]\s*/, ''));
       } else {
         if (activeRole) {
-          experiences.push({
-            role: activeRole.role,
-            company: activeRole.company,
-            duration: activeRole.duration,
-            description: activeRole.bullets.join(' '),
-          });
+          pushActiveExperience(activeRole);
         }
         const parts = line.split(/\s*[—–|]\s*/);
         activeRole = {
@@ -126,18 +175,37 @@ export function extractStructuredProfileFromText(
       }
     }
     if (activeRole) {
-      experiences.push({
-        role: activeRole.role,
-        company: activeRole.company,
-        duration: activeRole.duration,
-        description: activeRole.bullets.join(' '),
-      });
+      pushActiveExperience(activeRole);
     }
   }
 
   const projects: NonNullable<CandidateProfileInput['projects']> = [];
   if (sections.projects.length > 0) {
     let activeProj: { name: string; bullets: string[] } | null = null;
+
+    const pushActiveProject = (entry: NonNullable<typeof activeProj>) => {
+      const rawName = entry.name.trim();
+      const bulletsText = entry.bullets.join(' ').trim();
+      const isLongName = rawName.length > CANDIDATE_PROFILE_LIMITS.projectName;
+      const shortName = isLongName
+        ? deriveShortTitle(rawName, CANDIDATE_PROFILE_LIMITS.projectName)
+        : rawName;
+
+      const rawEvidence = isLongName
+        ? bulletsText
+          ? `${rawName} — ${bulletsText}`
+          : rawName
+        : bulletsText || rawName;
+
+      projects.push({
+        name: shortName,
+        evidence: truncateTextOnWordBoundary(
+          rawEvidence,
+          CANDIDATE_PROFILE_LIMITS.projectEvidence
+        ),
+      });
+    };
+
     for (const line of sections.projects) {
       if (/^[-•*]/.test(line)) {
         if (!activeProj) {
@@ -146,27 +214,28 @@ export function extractStructuredProfileFromText(
         activeProj.bullets.push(line.replace(/^[-•*]\s*/, ''));
       } else {
         if (activeProj) {
-          projects.push({
-            name: activeProj.name,
-            evidence: activeProj.bullets.join(' ') || activeProj.name,
-          });
+          pushActiveProject(activeProj);
         }
         activeProj = { name: line, bullets: [] };
       }
     }
     if (activeProj) {
-      projects.push({
-        name: activeProj.name,
-        evidence: activeProj.bullets.join(' ') || activeProj.name,
-      });
+      pushActiveProject(activeProj);
     }
   } else if (experiences.length > 0) {
     // Also mirror concrete experience evidence so decision engine inspects verified work achievements
     for (const exp of experiences) {
       if (exp.description) {
+        const rawProjectName = [exp.role, exp.company].filter(Boolean).join(' @ ');
         projects.push({
-          name: [exp.role, exp.company].filter(Boolean).join(' @ '),
-          evidence: exp.description,
+          name: deriveShortTitle(
+            rawProjectName,
+            CANDIDATE_PROFILE_LIMITS.projectName
+          ),
+          evidence: truncateTextOnWordBoundary(
+            exp.description,
+            CANDIDATE_PROFILE_LIMITS.projectEvidence
+          ),
         });
       }
     }
@@ -176,9 +245,22 @@ export function extractStructuredProfileFromText(
     sections.education.map((line) => {
       const parts = line.split(/\s*[—–|]\s*/);
       return {
-        degree: parts[0]?.trim() || line,
-        institution: parts[1]?.replace(/\(.*?\)/, '').trim(),
-        year: line.match(/\((\d{4}[^)]*)\)/)?.[1],
+        degree: deriveShortTitle(
+          parts[0]?.trim() || line,
+          CANDIDATE_PROFILE_LIMITS.educationDegree
+        ),
+        institution: parts[1]
+          ? deriveShortTitle(
+              parts[1].replace(/\(.*?\)/, '').trim(),
+              CANDIDATE_PROFILE_LIMITS.educationInstitution
+            )
+          : undefined,
+        year: line.match(/\((\d{4}[^)]*)\)/)?.[1]
+          ? truncateTextOnWordBoundary(
+              line.match(/\((\d{4}[^)]*)\)/)![1],
+              CANDIDATE_PROFILE_LIMITS.educationYear
+            )
+          : undefined,
       };
     });
 
@@ -197,19 +279,21 @@ export function extractStructuredProfileFromText(
     'Please review all extracted fields and correct any formatting nuances before activating this profile.'
   );
 
+  const normalizedProfile = normalizeCandidateProfileForSchema({
+    fullName,
+    targetRole,
+    summary,
+    experienceLevel: seniority,
+    yearsOfExperience: yearsFromText ?? undefined,
+    skills,
+    experiences,
+    projects,
+    education,
+    isDemoFixture: false,
+  });
+
   return {
-    profile: {
-      fullName,
-      targetRole,
-      summary,
-      experienceLevel: seniority,
-      yearsOfExperience: yearsFromText ?? undefined,
-      skills,
-      experiences,
-      projects,
-      education,
-      isDemoFixture: false,
-    },
+    profile: normalizedProfile,
     reviewStatus: 'pending_review',
     extractionNotes,
   };

@@ -3,6 +3,10 @@
 import React, { useState } from 'react';
 import { useWorkspaceStore } from '@/lib/storage/use-workspace-store';
 import type { CandidateProfileInput } from '@/lib/ai/decision-engine';
+import {
+  candidateProfileInputSchema,
+  formatCandidateProfileValidationError,
+} from '@/lib/ai/candidate-input-schema';
 import type { ResumeSourceType } from '@/types';
 
 interface ProfileFormValues {
@@ -203,6 +207,13 @@ export default function ProfileIntelligencePage() {
           : [],
       isDemoFixture: false,
     };
+
+    const validation = candidateProfileInputSchema.safeParse(updatedProfile);
+    if (!validation.success) {
+      setStatusBanner(null);
+      setParseError(formatCandidateProfileValidationError(validation.error));
+      return;
+    }
 
     const rawForRag =
       pendingRawText.trim() ||
