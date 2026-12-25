@@ -2,11 +2,21 @@
 
 import { useChat } from '@ai-sdk/react';
 import { DefaultChatTransport } from 'ai';
-import { useEffect, useRef, useState, FormEvent, KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, FormEvent, KeyboardEvent } from 'react';
+import { useWorkspaceStore } from '@/lib/storage/use-workspace-store';
 import JobPostingToolPart from './JobPostingToolPart';
 
 export default function CareerChat({ isDemoMode = false }: { isDemoMode?: boolean }) {
+  const { account } = useWorkspaceStore();
   const [input, setInput] = useState('');
+  const transport = useMemo(
+    () =>
+      new DefaultChatTransport({
+        api: '/api/chat',
+        body: { allowAiProcessing: account.allowAiProcessing },
+      }),
+    [account.allowAiProcessing]
+  );
 
   const {
     messages,
@@ -16,7 +26,7 @@ export default function CareerChat({ isDemoMode = false }: { isDemoMode?: boolea
     regenerate,
     sendMessage,
   } = useChat({
-    transport: new DefaultChatTransport({ api: '/api/chat' }),
+    transport,
   });
 
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -108,11 +118,15 @@ export default function CareerChat({ isDemoMode = false }: { isDemoMode?: boolea
   return (
     <div className="flex flex-col h-[calc(100dvh-4rem)] max-w-4xl mx-auto border-x border-border bg-background relative pb-[env(safe-area-inset-bottom)]">
       
-      {isDemoMode && (
+      {!account.allowAiProcessing ? (
+        <div className="bg-amber-500/10 text-amber-900 dark:text-amber-400 text-xs font-medium px-4 py-2 text-center border-b border-amber-500/20">
+          External AI processing is disabled in Settings — chat will stay in local rule-based mode.
+        </div>
+      ) : isDemoMode ? (
         <div className="bg-amber-500/10 text-amber-900 dark:text-amber-400 text-xs font-medium px-4 py-2 text-center border-b border-amber-500/20">
           Demo streaming mode — connect an AI provider key for live responses.
         </div>
-      )}
+      ) : null}
 
       {/* Viewport for messages */}
       <div 

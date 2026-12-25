@@ -26,6 +26,7 @@ export interface StructuredAIExecutionOptions<TSchema extends z.ZodTypeAny> {
   maxRetriesPerProvider?: number;
   baseDelayMs?: number;
   allowDeterministicFallbackOnError?: boolean;
+  allowAiProcessing?: boolean;
   correlationId?: string;
   fallbackFactory: () => z.infer<TSchema>;
   customRunner?: (ctx: {
@@ -72,7 +73,8 @@ export async function executeStructuredAI<TSchema extends z.ZodTypeAny>(
   options: StructuredAIExecutionOptions<TSchema>
 ): Promise<StructuredAIExecutionResult<z.infer<TSchema>>> {
   const correlationId = options.correlationId || createCorrelationId();
-  const providers = getOrderedAIProviders();
+  const providers =
+    options.allowAiProcessing === false ? [] : getOrderedAIProviders();
   const timeoutMs = options.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS;
   const maxRetries =
     options.maxRetriesPerProvider ?? DEFAULT_MAX_RETRIES_PER_PROVIDER;

@@ -178,6 +178,7 @@ export async function POST(req: Request) {
 
     const messages = rawObj.messages!;
     const sabotage = isSabotageAllowed() ? envelope.data.sabotage : undefined;
+    const allowAiProcessing = envelope.data.allowAiProcessing === true;
     const provider = getCareerAIProvider();
 
     const isRateLimit = sabotage === ('rate-limit' satisfies SabotageMode);
@@ -194,16 +195,24 @@ export async function POST(req: Request) {
     const isSlowResponse = sabotage === ('slow-response' satisfies SabotageMode);
     const isMidStreamError = sabotage === ('mid-stream' satisfies SabotageMode);
 
-    if (provider.type === 'demo' || isSlowResponse || isMidStreamError) {
+    if (
+      provider.type === 'demo' ||
+      !allowAiProcessing ||
+      isSlowResponse ||
+      isMidStreamError
+    ) {
       const lastMessage = messages[messages.length - 1]!;
       const jobDescription = extractJobDescriptionRequest(lastMessage);
       const isToolRequest = jobDescription !== null;
+      const aiDisabledByConsent = !allowAiProcessing && !isMidStreamError;
 
       recordAIMetric({
         correlationId,
-        operationName: 'career-chat-demo-stream',
+        operationName: aiDisabledByConsent
+          ? 'career-chat-ai-disabled'
+          : 'career-chat-demo-stream',
         provider: 'demo',
-        model: 'deterministic-demo',
+        model: aiDisabledByConsent ? 'deterministic-no-ai' : 'deterministic-demo',
         latencyMs: Number((performance.now() - startTime).toFixed(2)),
         success: !isMidStreamError,
         isDemo: true,
@@ -285,20 +294,29 @@ export async function POST(req: Request) {
             return;
           }
 
-          const text =
-            '[Deterministic Demo Mode]\n\nNo live AI provider API key is configured on the server, so HIT.AI is streaming a deterministic offline response.\n\nEvidence-based guidance:\n- Compare concrete responsibilities against verified projects and skills in your profile.\n- Highlight measurable engineering deliverables without inventing qualifications or ATS percentages.\n- Use Job Prioritizer, CV Intelligence, Cover Letter Generator, or Interview Simulator for structured deterministic analysis.\n\nConfigure GROQ_API_KEY (primary) or ANTHROPIC_API_KEY (secondary failover) for live LLM generation.';
-          const words = text.split(' ');
-
-          for (const word of words) {
-            if (req.signal.aborted) {
-              break;
-            }
+          const text = aiDisabledByConsent
+            ? '[External AI Processing Disabled]\n\nExternal AI processing is turned off in your Settings (or AI consent was not provided with this request), so HIT.AI did not send your message to any external AI provider.\n\nYou can still inspect job postings with the local rule-based engine (start your message with "Inspect this job posting:") or use Job Prioritizer, Cover Letter Generator, Interview Simulator, and LinkedIn Optimizer in rule-based mode. To enable live AI chat responses, turn on "Allow External AI Provider Processing" in Settings.'
+            : '[Deterministic Demo Mode]\n\nNo live AI provider API key is configured on the server, so HIT.AI is streaming a deterministic offline response.\n\nEvidence-based guidance:\n- Compare concrete responsibilities against verified projects and skills in your profile.\n- Highlight measurable engineering deliverables without inventing qualifications or ATS percentages.\n- Use Job Prioritizer, CV Intelligence, Cover Letter Generator, or Interview Simulator for structured deterministic analysis.\n\nConfigure GROQ_API_KEY (primary) or ANTHROPIC_API_KEY (secondary failover) for live LLM generation.';
+          if (aiDisabledByConsent) {
             writer.write({
               type: 'text-delta',
               id: textPartId,
-              delta: word + ' ',
+              delta: text,
             });
-            await new Promise((r) => setTimeout(r, 35));
+          } else {
+            const words = text.split(' ');
+
+            for (const word of words) {
+              if (req.signal.aborted) {
+                break;
+              }
+              writer.write({
+                type: 'text-delta',
+                id: textPartId,
+                delta: word + ' ',
+              });
+              await new Promise((r) => setTimeout(r, 35));
+            }
           }
 
           if (!req.signal.aborted) {
@@ -314,7 +332,7 @@ export async function POST(req: Request) {
         stream,
         headers: {
           'x-correlation-id': correlationId,
-          'x-hitai-mode': 'demo',
+          'x-hitai-mode': aiDisabledByConsent ? 'ai-disabled' : 'demo',
         },
       });
     }

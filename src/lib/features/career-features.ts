@@ -35,6 +35,7 @@ export async function generateTailoredCoverLetter(params: {
   length: CoverLetterLength;
   candidate: CandidateProfileInput;
   ragChunks?: CandidateResumeChunk[];
+  allowAiProcessing?: boolean;
 }): Promise<CoverLetterResult> {
   const {
     companyName,
@@ -163,6 +164,7 @@ STRICT FACTUALITY RULES:
     schema: coverLetterOutputSchema,
     system: SYSTEM_PROMPT,
     prompt,
+    allowAiProcessing: params.allowAiProcessing === true,
     allowDeterministicFallbackOnError: true,
     fallbackFactory: buildDeterministicLetter,
   });
@@ -209,6 +211,7 @@ export async function generateInterviewQuestionSet(params: {
   jobDescription: string;
   candidate: CandidateProfileInput;
   count?: number;
+  allowAiProcessing?: boolean;
 }): Promise<{
   questions: InterviewQuestionItem[];
   isDemo: boolean;
@@ -309,6 +312,7 @@ ${frameUntrustedInput('candidate_context', JSON.stringify(params.candidate, null
     schema: interviewQuestionSetSchema,
     system: SYSTEM_PROMPT,
     prompt,
+    allowAiProcessing: params.allowAiProcessing === true,
     allowDeterministicFallbackOnError: true,
     fallbackFactory: buildDeterministicQuestions,
   });
@@ -345,6 +349,7 @@ export async function evaluateCandidateInterviewAnswer(params: {
   focusSkill: string;
   candidateAnswer: string;
   targetRole: string;
+  allowAiProcessing?: boolean;
 }): Promise<InterviewAnswerEvaluation> {
   const answer = params.candidateAnswer.trim();
   if (!answer) {
@@ -438,6 +443,7 @@ Be constructive, specific, and honest about weaknesses. Never claim hiring proba
     schema: answerEvaluationSchema,
     system: SYSTEM_PROMPT,
     prompt,
+    allowAiProcessing: params.allowAiProcessing === true,
     allowDeterministicFallbackOnError: true,
     fallbackFactory: buildDeterministicEvaluation,
   });
@@ -480,6 +486,7 @@ export async function optimizeLinkedInProfileContent(params: {
   skillsText: string;
   projectsText: string;
   candidate?: CandidateProfileInput;
+  allowAiProcessing?: boolean;
 }): Promise<LinkedInOptimizationResult> {
   const combinedProvidedText = [
     params.headline,
@@ -558,6 +565,7 @@ ${frameUntrustedInput('linkedin_projects', params.projectsText)}
     schema: linkedInOptimizationSchema,
     system: SYSTEM_PROMPT,
     prompt,
+    allowAiProcessing: params.allowAiProcessing === true,
     allowDeterministicFallbackOnError: true,
     fallbackFactory: buildDeterministicAudit,
   });

@@ -5,9 +5,49 @@ import { useWorkspaceStore } from '@/lib/storage/use-workspace-store';
 import type { CandidateProfileInput } from '@/lib/ai/decision-engine';
 import type { ResumeSourceType } from '@/types';
 
+interface ProfileFormValues {
+  fullName: string;
+  targetRole: string;
+  experienceLevel: string;
+  yearsOfExperience: string;
+  summary: string;
+  skillsInput: string;
+  projectName: string;
+  projectEvidence: string;
+}
+
+function buildProfileFormValues(
+  prof: CandidateProfileInput | null
+): ProfileFormValues {
+  if (!prof) {
+    return {
+      fullName: '',
+      targetRole: '',
+      experienceLevel: 'Unknown',
+      yearsOfExperience: '',
+      summary: '',
+      skillsInput: '',
+      projectName: '',
+      projectEvidence: '',
+    };
+  }
+  return {
+    fullName: prof.fullName || '',
+    targetRole: prof.targetRole || '',
+    experienceLevel: prof.experienceLevel || 'Unknown',
+    yearsOfExperience:
+      prof.yearsOfExperience !== undefined ? String(prof.yearsOfExperience) : '',
+    summary: prof.summary || '',
+    skillsInput: (prof.skills || []).join(', '),
+    projectName: prof.projects?.[0]?.name || '',
+    projectEvidence: prof.projects?.[0]?.evidence || '',
+  };
+}
+
 export default function ProfileIntelligencePage() {
   const {
-    activeProfile,
+    account,
+    customProfile,
     isUsingDemoFixture,
     resumes,
     activeResume,
@@ -30,42 +70,59 @@ export default function ProfileIntelligencePage() {
   const [pendingFileName, setPendingFileName] = useState<string | undefined>();
   const [versionLabel, setVersionLabel] = useState('');
 
-  const [fullName, setFullName] = useState(activeProfile.fullName || '');
-  const [targetRole, setTargetRole] = useState(activeProfile.targetRole || '');
-  const [experienceLevel, setExperienceLevel] = useState(
-    activeProfile.experienceLevel || 'Junior'
-  );
-  const [yearsOfExperience, setYearsOfExperience] = useState(
-    activeProfile.yearsOfExperience !== undefined
-      ? String(activeProfile.yearsOfExperience)
-      : ''
-  );
-  const [summary, setSummary] = useState(activeProfile.summary || '');
-  const [skillsInput, setSkillsInput] = useState(
-    (activeProfile.skills || []).join(', ')
-  );
-  const [projectName, setProjectName] = useState(
-    activeProfile.projects?.[0]?.name || ''
-  );
-  const [projectEvidence, setProjectEvidence] = useState(
-    activeProfile.projects?.[0]?.evidence || ''
-  );
+  const currentProfileKey = JSON.stringify(customProfile ?? null);
+  const [draft, setDraft] = useState<{
+    accountId: string;
+    profileKey: string;
+    dirty: boolean;
+    values: ProfileFormValues;
+  } | null>(null);
+
+  const formValues =
+    draft &&
+    draft.accountId === account.userId &&
+    (draft.dirty || draft.profileKey === currentProfileKey)
+      ? draft.values
+      : buildProfileFormValues(customProfile);
+
+  const {
+    fullName,
+    targetRole,
+    experienceLevel,
+    yearsOfExperience,
+    summary,
+    skillsInput,
+    projectName,
+    projectEvidence,
+  } = formValues;
+
+  const updateField = <K extends keyof ProfileFormValues>(
+    field: K,
+    value: ProfileFormValues[K]
+  ) => {
+    setDraft({
+      accountId: account.userId,
+      profileKey: currentProfileKey,
+      dirty: true,
+      values: {
+        ...formValues,
+        [field]: value,
+      },
+    });
+  };
+
   const [extractionNotes, setExtractionNotes] = useState<string[]>([]);
 
   // Semantic RAG Retrieval test query
   const [ragQuery, setRagQuery] = useState('');
 
-  const populateFormFromProfile = (prof: CandidateProfileInput) => {
-    setFullName(prof.fullName || '');
-    setTargetRole(prof.targetRole || '');
-    setExperienceLevel(prof.experienceLevel || 'Unknown');
-    setYearsOfExperience(
-      prof.yearsOfExperience !== undefined ? String(prof.yearsOfExperience) : ''
-    );
-    setSummary(prof.summary || '');
-    setSkillsInput((prof.skills || []).join(', '));
-    setProjectName(prof.projects?.[0]?.name || '');
-    setProjectEvidence(prof.projects?.[0]?.evidence || '');
+  const populateFormFromProfile = (prof: CandidateProfileInput, dirty = true) => {
+    setDraft({
+      accountId: account.userId,
+      profileKey: currentProfileKey,
+      dirty,
+      values: buildProfileFormValues(prof),
+    });
   };
 
   const handleParseDocument = async (e: React.FormEvent) => {
@@ -96,7 +153,7 @@ export default function ProfileIntelligencePage() {
         throw new Error(json.error || 'Failed to parse resume document.');
       }
 
-      populateFormFromProfile(json.extractedProfile);
+      populateFormFromProfile(json.extractedProfile, true);
       setPendingRawText(json.document.cleanText);
       setPendingSourceType(json.document.sourceType);
       setPendingFileName(json.document.fileName);
@@ -172,11 +229,13 @@ export default function ProfileIntelligencePage() {
         approveAndActivate: true,
       });
       setVersionLabel('');
+      setDraft(null);
       setStatusBanner(
         `Saved & activated ${created.label} (v${created.versionNumber}) with ${created.chunkCount} tenant-isolated RAG vector chunk(s).`
       );
     } else {
       saveCandidateProfile(updatedProfile);
+      setDraft(null);
       setStatusBanner('Candidate profile saved and activated.');
     }
   };
@@ -304,7 +363,7 @@ export default function ProfileIntelligencePage() {
                         type="button"
                         onClick={() => {
                           activateResumeVersion(ver.id);
-                          populateFormFromProfile(ver.extractedProfile);
+                          setDraft(null);
                         }}
                         className="text-xs font-medium px-2.5 py-1 rounded border border-border bg-card hover:bg-muted"
                       >
@@ -350,7 +409,7 @@ export default function ProfileIntelligencePage() {
                   id="profile-fullname"
                   type="text"
                   value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
+                  onChange={(e) => updateField('fullName', e.target.value)}
                   placeholder="e.g. Deniz Kaya"
                   className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                 />
@@ -367,7 +426,7 @@ export default function ProfileIntelligencePage() {
                   id="profile-target-role"
                   type="text"
                   value={targetRole}
-                  onChange={(e) => setTargetRole(e.target.value)}
+                  onChange={(e) => updateField('targetRole', e.target.value)}
                   placeholder="e.g. Full-Stack Software Engineer"
                   className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                 />
@@ -383,7 +442,7 @@ export default function ProfileIntelligencePage() {
                 <select
                   id="profile-seniority"
                   value={experienceLevel}
-                  onChange={(e) => setExperienceLevel(e.target.value)}
+                  onChange={(e) => updateField('experienceLevel', e.target.value)}
                   className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                 >
                   <option value="Intern">Intern</option>
@@ -408,7 +467,7 @@ export default function ProfileIntelligencePage() {
                   max="40"
                   step="0.5"
                   value={yearsOfExperience}
-                  onChange={(e) => setYearsOfExperience(e.target.value)}
+                  onChange={(e) => updateField('yearsOfExperience', e.target.value)}
                   placeholder="e.g. 2"
                   className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                 />
@@ -426,7 +485,7 @@ export default function ProfileIntelligencePage() {
                 id="profile-skills"
                 type="text"
                 value={skillsInput}
-                onChange={(e) => setSkillsInput(e.target.value)}
+                onChange={(e) => updateField('skillsInput', e.target.value)}
                 placeholder="TypeScript, React, Next.js, Node.js, PostgreSQL, Docker"
                 className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
               />
@@ -443,7 +502,8 @@ export default function ProfileIntelligencePage() {
                 id="profile-summary"
                 rows={2}
                 value={summary}
-                onChange={(e) => setSummary(e.target.value)}
+                onChange={(e) => updateField('summary', e.target.value)}
+                placeholder="Brief summary of your verified experience and core stack..."
                 className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
               />
             </div>
@@ -460,7 +520,7 @@ export default function ProfileIntelligencePage() {
                   id="profile-project-name"
                   type="text"
                   value={projectName}
-                  onChange={(e) => setProjectName(e.target.value)}
+                  onChange={(e) => updateField('projectName', e.target.value)}
                   placeholder="e.g. Hit.AI Platform"
                   className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                 />
@@ -476,7 +536,7 @@ export default function ProfileIntelligencePage() {
                   id="profile-project-evidence"
                   type="text"
                   value={projectEvidence}
-                  onChange={(e) => setProjectEvidence(e.target.value)}
+                  onChange={(e) => updateField('projectEvidence', e.target.value)}
                   placeholder="Concrete technologies built, tested, and shipped..."
                   className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                 />

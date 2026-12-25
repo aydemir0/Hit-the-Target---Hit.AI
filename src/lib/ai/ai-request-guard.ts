@@ -24,6 +24,7 @@ const ALLOWED_CLIENT_ROLES = new Set(['user', 'assistant']);
 export const chatRequestEnvelopeSchema = z.object({
   messages: z.array(z.unknown()),
   sabotage: z.enum(['mid-stream', 'rate-limit', 'slow-response']).optional(),
+  allowAiProcessing: z.boolean().optional(),
 });
 
 export function isSabotageAllowed(): boolean {

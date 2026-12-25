@@ -313,7 +313,7 @@ export default function SettingsPage() {
                 Allow External AI Provider Processing
               </strong>
               <span className="text-muted-foreground">
-                When enabled and server keys are configured, job postings and verified profile excerpts are sent over HTTPS to Groq/Anthropic. Raw resumes are never logged.
+                When enabled and server keys are configured, job postings and verified profile excerpts are sent over HTTPS to external AI providers (Groq/Anthropic). When disabled, requests still go to the Hit.AI server to run the rule-based engine, but no data is sent to any external AI provider. Raw resumes are never logged.
               </span>
             </label>
           </div>
