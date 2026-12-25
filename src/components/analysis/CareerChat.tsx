@@ -122,7 +122,7 @@ export default function CareerChat({ isDemoMode = false }: { isDemoMode?: boolea
       >
         {messages.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-center space-y-4 text-muted-foreground p-8">
-            <h2 className="text-2xl font-bold text-foreground">Career Analysis Chat</h2>
+            <h1 className="text-2xl font-bold text-foreground">Career Analysis Chat</h1>
             <p className="max-w-md">
               I can analyze your resume, compare your experience against target roles, and help you prepare for interviews.
             </p>
@@ -143,19 +143,21 @@ export default function CareerChat({ isDemoMode = false }: { isDemoMode?: boolea
               >
                 💬 Ask for interview prep
               </button>
-              <button 
-                onClick={() => {
-                  sendMessage({ role: 'user', parts: [{ type: 'text', text: 'Inspect this job posting:\n[[tool-error]]' }] });
-                }}
-                className="text-sm px-4 py-2 bg-secondary text-secondary-foreground rounded-lg hover:bg-secondary/80 transition-colors text-left font-medium"
-              >
-                ⚠️ Test tool error state
-              </button>
+              {process.env.NODE_ENV !== 'production' && (
+                <button 
+                  onClick={() => {
+                    sendMessage({ role: 'user', parts: [{ type: 'text', text: 'Inspect this job posting:\n[[tool-error]]' }] });
+                  }}
+                  className="text-sm px-4 py-2 bg-secondary text-secondary-foreground rounded-lg hover:bg-secondary/80 transition-colors text-left font-medium"
+                >
+                  ⚠️ Test tool error state
+                </button>
+              )}
             </div>
             
-            {isDemoMode && (
+            {isDemoMode && process.env.NODE_ENV !== 'production' && (
               <div className="mt-8 p-4 border border-border rounded-lg text-left w-full max-w-xs bg-card">
-                <h3 className="text-sm font-semibold mb-3 text-foreground">Failure demos</h3>
+                <h2 className="text-sm font-semibold mb-3 text-foreground">Failure demos</h2>
                 <div className="flex flex-col gap-2">
                   <button 
                     onClick={() => {

@@ -1,93 +1,226 @@
-"use client";
+'use client';
 
-import React, { useEffect, useState, useSyncExternalStore } from 'react';
-import { JobApplication } from '../types';
+import React, { useRef, useState } from 'react';
+import { JobApplication, JobStatus } from '../types';
 import { JobApplicationForm } from './JobApplicationForm';
 import { JobApplicationList } from './JobApplicationList';
-
-const STORAGE_KEY = 'hitai_job_applications';
-
-const emptySubscribe = () => () => {};
-
-function readStoredApplications(): JobApplication[] {
-  if (typeof window === 'undefined') {
-    return [];
-  }
-
-  const stored = window.localStorage.getItem(STORAGE_KEY);
-
-  if (!stored) {
-    return [];
-  }
-
-  try {
-    const parsed: unknown = JSON.parse(stored);
-    return Array.isArray(parsed) ? (parsed as JobApplication[]) : [];
-  } catch {
-    return [];
-  }
-}
+import { useWorkspaceStore } from '@/lib/storage/use-workspace-store';
+import {
+  computeFollowUpAlerts,
+  parseSafeImportedApplications,
+} from '@/lib/features/tracker-utils';
 
 export function JobApplicationTracker() {
-  const isClient = useSyncExternalStore(
-    emptySubscribe,
-    () => true,
-    () => false
-  );
+  const {
+    account,
+    applications,
+    setApplications,
+    legacyApplicationsCount,
+    legacyMigrated,
+    migrateLegacyApplications,
+  } = useWorkspaceStore();
 
-  const [applications, setApplications] =
-    useState<JobApplication[]>(readStoredApplications);
+  const [editingApp, setEditingApp] = useState<JobApplication | null>(null);
+  const [feedbackBanner, setFeedbackBanner] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    if (!isClient) {
-      return;
-    }
-
-    window.localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify(applications)
-    );
-  }, [applications, isClient]);
+  const alerts = computeFollowUpAlerts(applications);
 
   const handleAddApplication = (newApp: Omit<JobApplication, 'id'>) => {
     const application: JobApplication = {
       ...newApp,
       id: crypto.randomUUID(),
+      updatedAt: new Date().toISOString(),
     };
     setApplications((prev) => [application, ...prev]);
+    setFeedbackBanner(
+      `Added ${application.jobTitle} at ${application.companyName}.`
+    );
+  };
+
+  const handleUpdateApplication = (
+    id: string,
+    patch: Omit<JobApplication, 'id'>
+  ) => {
+    setApplications((prev) =>
+      prev.map((app) =>
+        app.id === id
+          ? { ...app, ...patch, id, updatedAt: new Date().toISOString() }
+          : app
+      )
+    );
+    setEditingApp(null);
+    setFeedbackBanner('Application updated.');
+  };
+
+  const handleQuickStatusChange = (id: string, status: JobStatus) => {
+    setApplications((prev) =>
+      prev.map((app) =>
+        app.id === id
+          ? { ...app, status, updatedAt: new Date().toISOString() }
+          : app
+      )
+    );
   };
 
   const handleDeleteApplication = (id: string) => {
-    if (window.confirm('Are you sure you want to delete this application?')) {
-      setApplications((prev) => prev.filter((app) => app.id !== id));
+    setApplications((prev) => prev.filter((app) => app.id !== id));
+    if (editingApp?.id === id) setEditingApp(null);
+  };
+
+  const handleExportJson = () => {
+    const blob = new Blob([JSON.stringify(applications, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `hitai-applications-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setImportError(null);
+    setFeedbackBanner(null);
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    try {
+      const text = await file.text();
+      const validated = parseSafeImportedApplications(text);
+      setApplications((prev) => {
+        const existingIds = new Set(prev.map((p) => p.id));
+        const merged = [...prev];
+        for (const item of validated) {
+          if (!existingIds.has(item.id)) {
+            merged.unshift(item);
+            existingIds.add(item.id);
+          }
+        }
+        return merged;
+      });
+      setFeedbackBanner(
+        `Safely validated and imported ${validated.length} application record(s).`
+      );
+    } catch (err) {
+      setImportError(
+        err instanceof Error ? err.message : 'Failed to import applications.'
+      );
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
-  // Avoid hydration mismatch by not rendering until loaded
-  if (!isClient) {
-    return (
-      <div className="w-full max-w-6xl mx-auto p-4 sm:p-6 lg:p-8 animate-pulse">
-        <div className="h-8 bg-zinc-200 dark:bg-zinc-800 rounded w-1/4 mb-6"></div>
-        <div className="h-96 bg-zinc-100 dark:bg-zinc-900 rounded-lg mb-8"></div>
-      </div>
-    );
-  }
-
   return (
-    <div className="w-full max-w-6xl mx-auto p-4 sm:p-6 lg:p-8">
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold text-zinc-900 dark:text-zinc-50 mb-2">Job Application Tracker</h1>
-        <p className="text-zinc-600 dark:text-zinc-400">Keep track of your job search progress.</p>
-      </div>
-      
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-8">
-        <div className="xl:col-span-1">
-          <JobApplicationForm onAdd={handleAddApplication} />
+    <div className="w-full max-w-7xl mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-bold text-foreground mb-1">
+            Job Application Tracker
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            Manage applications, deadlines, interviews, and follow-up reminders for{' '}
+            <span className="font-medium text-foreground">{account.displayName}</span>. HIT.AI never auto-submits applications to third parties.
+          </p>
         </div>
-        <div className="xl:col-span-2">
-          <JobApplicationList 
-            applications={applications} 
-            onDelete={handleDeleteApplication} 
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportJson}
+            disabled={applications.length === 0}
+            className="px-3.5 py-2 rounded-lg border border-border bg-card text-xs font-semibold text-foreground hover:bg-muted disabled:opacity-50"
+          >
+            Export JSON
+          </button>
+
+          <label className="px-3.5 py-2 rounded-lg border border-border bg-card text-xs font-semibold text-foreground hover:bg-muted cursor-pointer">
+            <span>Import JSON</span>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={handleImportFile}
+              className="sr-only"
+            />
+          </label>
+        </div>
+      </div>
+
+      {legacyApplicationsCount > 0 && !legacyMigrated && applications.length === 0 && (
+        <div className="rounded-xl border border-border bg-card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-sm text-foreground">
+            Found <strong>{legacyApplicationsCount}</strong> legacy browser-stored application(s). Migrate them into your isolated workspace account without losing data.
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const summary = migrateLegacyApplications();
+              setFeedbackBanner(
+                `Migrated ${summary.migratedCount} application(s) (${summary.skippedDuplicates} duplicates skipped).`
+              );
+            }}
+            className="shrink-0 px-3.5 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-semibold"
+          >
+            Migrate Saved Tracker Data
+          </button>
+        </div>
+      )}
+
+      {feedbackBanner && (
+        <div
+          role="status"
+          className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs font-medium text-foreground"
+        >
+          {feedbackBanner}
+        </div>
+      )}
+
+      {importError && (
+        <div
+          role="alert"
+          className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-2.5 text-xs font-medium text-destructive"
+        >
+          {importError}
+        </div>
+      )}
+
+      {alerts.length > 0 && (
+        <section
+          aria-label="Follow-up reminders"
+          className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 space-y-1.5"
+        >
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-foreground">
+            Active Reminders ({alerts.length})
+          </h2>
+          <ul className="text-xs text-foreground space-y-1">
+            {alerts.slice(0, 4).map((a) => (
+              <li key={`${a.applicationId}-${a.type}`}>
+                • <strong>{a.jobTitle}</strong> at {a.companyName} — {a.label}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-8">
+        <div className="xl:col-span-5">
+          <JobApplicationForm
+            key={editingApp?.id ?? 'new-application'}
+            onAdd={handleAddApplication}
+            editingApplication={editingApp}
+            onUpdate={handleUpdateApplication}
+            onCancelEdit={() => setEditingApp(null)}
+          />
+        </div>
+        <div className="xl:col-span-7">
+          <JobApplicationList
+            applications={applications}
+            onDelete={handleDeleteApplication}
+            onEdit={(app) => setEditingApp(app)}
+            onQuickStatusChange={handleQuickStatusChange}
           />
         </div>
       </div>
