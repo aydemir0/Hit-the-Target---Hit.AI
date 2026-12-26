@@ -15,6 +15,7 @@ export default function PrioritizePage() {
   const [savedToTracker, setSavedToTracker] = useState(false);
 
   const {
+    account,
     customProfile,
     isUsingDemoFixture,
     retrieveRagEvidence,
@@ -36,13 +37,11 @@ export default function PrioritizePage() {
 
     try {
       const ragChunks = retrieveRagEvidence(jobDescription, 3);
-      const hasContextOverride = customProfile !== null || ragChunks.length > 0;
-      const res = hasContextOverride
-        ? await prioritizeJobPosting(jobDescription, {
-            candidateOverride: customProfile ?? undefined,
-            ragChunks: ragChunks.length > 0 ? ragChunks : undefined,
-          })
-        : await prioritizeJobPosting(jobDescription);
+      const res = await prioritizeJobPosting(jobDescription, {
+        candidateOverride: customProfile ?? undefined,
+        ragChunks: ragChunks.length > 0 ? ragChunks : undefined,
+        allowAiProcessing: account.allowAiProcessing,
+      });
 
       setResult(res);
       recordSavedAnalysis({

@@ -2,26 +2,84 @@
 
 import React, { useState } from 'react';
 import { analyzeLinkedInAction } from '@/app/actions/career-actions';
+import type { CandidateProfileInput } from '@/lib/ai/decision-engine';
 import type { LinkedInOptimizationResult } from '@/lib/features/career-features';
 import { useWorkspaceStore } from '@/lib/storage/use-workspace-store';
 
-export default function LinkedInPage() {
-  const { activeProfile, recordSavedAnalysis } = useWorkspaceStore();
+interface LinkedInFormValues {
+  targetRole: string;
+  headline: string;
+  summary: string;
+  experienceText: string;
+  skillsText: string;
+  projectsText: string;
+}
 
-  const [targetRole, setTargetRole] = useState(
-    activeProfile.targetRole || 'Full-Stack Software Engineer'
-  );
-  const [headline, setHeadline] = useState('');
-  const [summary, setSummary] = useState(activeProfile.summary || '');
-  const [experienceText, setExperienceText] = useState('');
-  const [skillsText, setSkillsText] = useState(
-    (activeProfile.skills || []).join(', ')
-  );
-  const [projectsText, setProjectsText] = useState(
-    activeProfile.projects
-      ?.map((p) => `${p.name || 'Project'}: ${p.evidence || ''}`)
-      .join('\n') || ''
-  );
+function buildLinkedInFormValues(
+  prof: CandidateProfileInput | null
+): LinkedInFormValues {
+  if (!prof) {
+    return {
+      targetRole: '',
+      headline: '',
+      summary: '',
+      experienceText: '',
+      skillsText: '',
+      projectsText: '',
+    };
+  }
+  return {
+    targetRole: prof.targetRole || '',
+    headline: '',
+    summary: prof.summary || '',
+    experienceText: '',
+    skillsText: (prof.skills || []).join(', '),
+    projectsText:
+      prof.projects
+        ?.map((p) => `${p.name || 'Project'}: ${p.evidence || ''}`)
+        .join('\n') || '',
+  };
+}
+
+export default function LinkedInPage() {
+  const { account, customProfile, activeProfile, recordSavedAnalysis } =
+    useWorkspaceStore();
+
+  const currentProfileKey = JSON.stringify(customProfile ?? null);
+  const [draft, setDraft] = useState<{
+    accountId: string;
+    profileKey: string;
+    dirty: boolean;
+    values: LinkedInFormValues;
+  } | null>(null);
+
+  const formValues =
+    draft &&
+    draft.accountId === account.userId &&
+    (draft.dirty || draft.profileKey === currentProfileKey)
+      ? draft.values
+      : buildLinkedInFormValues(customProfile);
+
+  const {
+    targetRole,
+    headline,
+    summary,
+    experienceText,
+    skillsText,
+    projectsText,
+  } = formValues;
+
+  const updateFields = (patch: Partial<LinkedInFormValues>) => {
+    setDraft({
+      accountId: account.userId,
+      profileKey: currentProfileKey,
+      dirty: true,
+      values: {
+        ...formValues,
+        ...patch,
+      },
+    });
+  };
 
   const [result, setResult] = useState<LinkedInOptimizationResult | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -41,6 +99,7 @@ export default function LinkedInPage() {
         skillsText,
         projectsText,
         candidate: activeProfile,
+        allowAiProcessing: account.allowAiProcessing,
       });
       setResult(res);
       recordSavedAnalysis({
@@ -97,7 +156,8 @@ export default function LinkedInPage() {
               type="text"
               required
               value={targetRole}
-              onChange={(e) => setTargetRole(e.target.value)}
+              onChange={(e) => updateFields({ targetRole: e.target.value })}
+              placeholder="e.g. Full-Stack Software Engineer"
               className="w-full px-3 py-2 rounded-lg border border-input bg-background text-sm text-foreground"
             />
           </div>
@@ -113,7 +173,7 @@ export default function LinkedInPage() {
               id="li-headline"
               type="text"
               value={headline}
-              onChange={(e) => setHeadline(e.target.value)}
+              onChange={(e) => updateFields({ headline: e.target.value })}
               placeholder="e.g. Software Developer"
               className="w-full px-3 py-2 rounded-lg border border-input bg-background text-sm text-foreground"
             />
@@ -130,7 +190,7 @@ export default function LinkedInPage() {
               id="li-summary"
               rows={3}
               value={summary}
-              onChange={(e) => setSummary(e.target.value)}
+              onChange={(e) => updateFields({ summary: e.target.value })}
               placeholder="Paste your LinkedIn About text..."
               className="w-full px-3 py-2 rounded-lg border border-input bg-background text-sm text-foreground"
             />
@@ -147,7 +207,7 @@ export default function LinkedInPage() {
               id="li-experience"
               rows={3}
               value={experienceText}
-              onChange={(e) => setExperienceText(e.target.value)}
+              onChange={(e) => updateFields({ experienceText: e.target.value })}
               placeholder="Paste your role titles and bullet points..."
               className="w-full px-3 py-2 rounded-lg border border-input bg-background text-sm text-foreground"
             />
@@ -164,10 +224,12 @@ export default function LinkedInPage() {
               id="li-skills"
               rows={3}
               value={`${skillsText}${projectsText ? `\n${projectsText}` : ''}`}
-              onChange={(e) => {
-                setSkillsText(e.target.value);
-                setProjectsText('');
-              }}
+              onChange={(e) =>
+                updateFields({
+                  skillsText: e.target.value,
+                  projectsText: '',
+                })
+              }
               placeholder="List your skills and featured portfolio projects..."
               className="w-full px-3 py-2 rounded-lg border border-input bg-background text-sm text-foreground"
             />

@@ -11,6 +11,7 @@ import { useWorkspaceStore } from '@/lib/storage/use-workspace-store';
 
 export default function CoverLetterPage() {
   const {
+    account,
     activeProfile,
     isUsingDemoFixture,
     applications,
@@ -68,6 +69,7 @@ export default function CoverLetterPage() {
         length,
         candidate: activeProfile,
         ragChunks,
+        allowAiProcessing: account.allowAiProcessing,
       });
 
       setResult(generated);

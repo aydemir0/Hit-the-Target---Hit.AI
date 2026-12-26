@@ -10,7 +10,7 @@ import {
   prioritizationResultSchema,
 } from '@/lib/ai/prioritize-schema';
 import { TECH_TAXONOMY } from '@/lib/ai/tools/inspect-job-posting';
-import { prioritizeJobPosting } from '@/app/prioritize/actions';
+import { runPrioritizeJobPosting } from '@/lib/ai/prioritize-service';
 
 export type EvalSplit = 'core' | 'dev' | 'held_out';
 
@@ -278,8 +278,9 @@ async function executeSuite(
     try {
       const result =
         mode === 'live_provider' && !evalCase.simulationMode
-          ? await prioritizeJobPosting(evalCase.job, {
+          ? await runPrioritizeJobPosting(evalCase.job, {
               candidateOverride: evalCase.candidate,
+              allowAiProcessing: true,
             })
           : await executeSimulatedCase(evalCase);
 

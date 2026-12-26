@@ -34,7 +34,9 @@ describe('Route/Agent Behavior', () => {
 
   test('tools are available to real provider, no external network calls', async () => {
     // This implicitly tests that generateObject is mocked, so no network call is made
-    const result = await prioritizeJobPosting('Valid job posting with React and Next.js');
+    const result = await prioritizeJobPosting('Valid job posting with React and Next.js', {
+      allowAiProcessing: true,
+    });
     expect(result.recommendation).toBe('Apply');
     expect(result.reason).toBe('Mocked reason');
     expect(aiModule.generateObject).toHaveBeenCalled();

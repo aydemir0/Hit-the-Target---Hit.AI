@@ -6,6 +6,10 @@ import {
   checkDistributedRateLimit,
   withConcurrencyGuard,
 } from '@/lib/ai/ai-request-guard';
+import {
+  candidateProfileInputSchema,
+  ragChunksSchema,
+} from '@/lib/ai/candidate-input-schema';
 import type {
   CandidateProfileInput,
   CandidateResumeChunk,
@@ -47,9 +51,16 @@ async function resolveCandidate(
 const coverLetterInputSchema = z.object({
   companyName: z.string().trim().min(1, 'Company name is required').max(140),
   jobTitle: z.string().trim().min(1, 'Job title is required').max(140),
-  jobDescription: z.string().trim().min(15, 'Job description must be at least 15 characters').max(20000),
+  jobDescription: z
+    .string()
+    .trim()
+    .min(15, 'Job description must be at least 15 characters')
+    .max(20000),
   tone: z.enum(['professional', 'confident', 'concise']),
   length: z.enum(['short', 'standard', 'detailed']),
+  candidate: candidateProfileInputSchema.optional(),
+  ragChunks: ragChunksSchema.optional(),
+  allowAiProcessing: z.boolean().optional(),
 });
 
 export async function createCoverLetterAction(input: {
@@ -60,6 +71,7 @@ export async function createCoverLetterAction(input: {
   length: CoverLetterLength;
   candidate?: CandidateProfileInput;
   ragChunks?: CandidateResumeChunk[];
+  allowAiProcessing?: boolean;
 }): Promise<CoverLetterResult> {
   const parsed = coverLetterInputSchema.parse(input);
   const clientId = await resolveClientIdentity();
@@ -69,11 +81,16 @@ export async function createCoverLetterAction(input: {
   }
 
   return withConcurrencyGuard(clientId, async () => {
-    const candidate = await resolveCandidate(input.candidate);
+    const candidate = await resolveCandidate(parsed.candidate);
     return generateTailoredCoverLetter({
-      ...parsed,
+      companyName: parsed.companyName,
+      jobTitle: parsed.jobTitle,
+      jobDescription: parsed.jobDescription,
+      tone: parsed.tone,
+      length: parsed.length,
       candidate,
-      ragChunks: input.ragChunks,
+      ragChunks: parsed.ragChunks,
+      allowAiProcessing: parsed.allowAiProcessing === true,
     });
   });
 }
@@ -82,6 +99,8 @@ const interviewStartSchema = z.object({
   targetRole: z.string().trim().min(2, 'Target role is required').max(140),
   jobDescription: z.string().max(20000).default(''),
   count: z.number().int().min(2).max(8).default(4),
+  candidate: candidateProfileInputSchema.optional(),
+  allowAiProcessing: z.boolean().optional(),
 });
 
 export async function startInterviewSessionAction(input: {
@@ -89,6 +108,7 @@ export async function startInterviewSessionAction(input: {
   jobDescription?: string;
   count?: number;
   candidate?: CandidateProfileInput;
+  allowAiProcessing?: boolean;
 }): Promise<{
   questions: InterviewQuestionItem[];
   isDemo: boolean;
@@ -102,12 +122,13 @@ export async function startInterviewSessionAction(input: {
   }
 
   return withConcurrencyGuard(clientId, async () => {
-    const candidate = await resolveCandidate(input.candidate);
+    const candidate = await resolveCandidate(parsed.candidate);
     return generateInterviewQuestionSet({
       targetRole: parsed.targetRole,
       jobDescription: parsed.jobDescription,
       count: parsed.count,
       candidate,
+      allowAiProcessing: parsed.allowAiProcessing === true,
     });
   });
 }
@@ -116,8 +137,13 @@ const interviewEvalSchema = z.object({
   question: z.string().trim().min(5).max(2000),
   category: z.enum(['technical', 'behavioral']),
   focusSkill: z.string().trim().min(1).max(120),
-  candidateAnswer: z.string().trim().min(5, 'Please write your answer first').max(8000),
+  candidateAnswer: z
+    .string()
+    .trim()
+    .min(5, 'Please write your answer first')
+    .max(8000),
   targetRole: z.string().trim().min(2).max(140),
+  allowAiProcessing: z.boolean().optional(),
 });
 
 export async function evaluateInterviewAnswerAction(input: {
@@ -126,6 +152,7 @@ export async function evaluateInterviewAnswerAction(input: {
   focusSkill: string;
   candidateAnswer: string;
   targetRole: string;
+  allowAiProcessing?: boolean;
 }): Promise<InterviewAnswerEvaluation> {
   const parsed = interviewEvalSchema.parse(input);
   const clientId = await resolveClientIdentity();
@@ -135,7 +162,14 @@ export async function evaluateInterviewAnswerAction(input: {
   }
 
   return withConcurrencyGuard(clientId, async () =>
-    evaluateCandidateInterviewAnswer(parsed)
+    evaluateCandidateInterviewAnswer({
+      question: parsed.question,
+      category: parsed.category,
+      focusSkill: parsed.focusSkill,
+      candidateAnswer: parsed.candidateAnswer,
+      targetRole: parsed.targetRole,
+      allowAiProcessing: parsed.allowAiProcessing === true,
+    })
   );
 }
 
@@ -146,6 +180,8 @@ const linkedInInputSchema = z.object({
   experienceText: z.string().max(10000).default(''),
   skillsText: z.string().max(3000).default(''),
   projectsText: z.string().max(6000).default(''),
+  candidate: candidateProfileInputSchema.optional(),
+  allowAiProcessing: z.boolean().optional(),
 });
 
 export async function analyzeLinkedInAction(input: {
@@ -156,6 +192,7 @@ export async function analyzeLinkedInAction(input: {
   skillsText: string;
   projectsText: string;
   candidate?: CandidateProfileInput;
+  allowAiProcessing?: boolean;
 }): Promise<LinkedInOptimizationResult> {
   const parsed = linkedInInputSchema.parse(input);
   if (
@@ -164,7 +201,9 @@ export async function analyzeLinkedInAction(input: {
     !parsed.experienceText.trim() &&
     !parsed.skillsText.trim()
   ) {
-    throw new Error('Please paste at least your LinkedIn headline, summary, or experience content.');
+    throw new Error(
+      'Please paste at least your LinkedIn headline, summary, or experience content.'
+    );
   }
 
   const clientId = await resolveClientIdentity();
@@ -174,10 +213,16 @@ export async function analyzeLinkedInAction(input: {
   }
 
   return withConcurrencyGuard(clientId, async () => {
-    const candidate = await resolveCandidate(input.candidate);
+    const candidate = await resolveCandidate(parsed.candidate);
     return optimizeLinkedInProfileContent({
-      ...parsed,
+      targetRole: parsed.targetRole,
+      headline: parsed.headline,
+      summary: parsed.summary,
+      experienceText: parsed.experienceText,
+      skillsText: parsed.skillsText,
+      projectsText: parsed.projectsText,
       candidate,
+      allowAiProcessing: parsed.allowAiProcessing === true,
     });
   });
 }

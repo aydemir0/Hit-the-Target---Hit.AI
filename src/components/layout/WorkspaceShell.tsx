@@ -74,7 +74,8 @@ export function WorkspaceShell({
       ? 'dark'
       : 'light';
   });
-  const { account, isUsingDemoFixture } = useWorkspaceStore();
+  const { account, isUsingDemoFixture, profileNormalizationWarnings } =
+    useWorkspaceStore();
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -273,6 +274,28 @@ export function WorkspaceShell({
                 {renderNavLinks(() => setMobileOpen(false))}
               </nav>
             </div>
+          </div>
+        )}
+
+        {pathname !== '/profile' && profileNormalizationWarnings.length > 0 && (
+          <div
+            data-testid="workspace-profile-limit-banner"
+            className="mx-4 sm:mx-6 mt-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-foreground space-y-1.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-semibold">
+                Saved profile exceeds current AI field limits — your stored profile has not been shortened.
+              </p>
+              <Link
+                href="/profile"
+                className="font-semibold underline underline-offset-2 hover:opacity-80"
+              >
+                Review in CV &amp; Profile
+              </Link>
+            </div>
+            <p className="text-muted-foreground">
+              AI tools temporarily use a schema-fitted copy ({profileNormalizationWarnings.join(' ')}) until you review and save your profile.
+            </p>
           </div>
         )}
 

@@ -167,6 +167,7 @@ test.describe('Phase 9 — Responsive Layouts, WCAG Accessibility & End-to-End W
 
     // Interview Simulator
     await page.goto('/interview');
+    await page.getByLabel(/Target Role/i).fill('Full-Stack Software Engineer');
     await page.getByRole('button', { name: /Generate Question Set/i }).click();
     await expect(page.getByLabel(/Your Answer/i)).toBeVisible();
 

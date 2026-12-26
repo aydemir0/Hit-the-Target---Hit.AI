@@ -12,12 +12,38 @@ import type {
 import { useWorkspaceStore } from '@/lib/storage/use-workspace-store';
 
 export default function InterviewPage() {
-  const { activeProfile, interviewHistory, recordInterviewSession } =
-    useWorkspaceStore();
+  const {
+    account,
+    customProfile,
+    activeProfile,
+    interviewHistory,
+    recordInterviewSession,
+  } = useWorkspaceStore();
 
-  const [targetRole, setTargetRole] = useState(
-    activeProfile.targetRole || 'Full-Stack Software Engineer'
-  );
+  const currentProfileKey = JSON.stringify(customProfile ?? null);
+  const [roleDraft, setRoleDraft] = useState<{
+    accountId: string;
+    profileKey: string;
+    dirty: boolean;
+    value: string;
+  } | null>(null);
+
+  const targetRole =
+    roleDraft &&
+    roleDraft.accountId === account.userId &&
+    (roleDraft.dirty || roleDraft.profileKey === currentProfileKey)
+      ? roleDraft.value
+      : customProfile?.targetRole || '';
+
+  const setTargetRole = (value: string) => {
+    setRoleDraft({
+      accountId: account.userId,
+      profileKey: currentProfileKey,
+      dirty: true,
+      value,
+    });
+  };
+
   const [jobDescription, setJobDescription] = useState('');
   const [questionCount, setQuestionCount] = useState(4);
 
@@ -48,6 +74,7 @@ export default function InterviewPage() {
         jobDescription: jobDescription.trim(),
         count: questionCount,
         candidate: activeProfile,
+        allowAiProcessing: account.allowAiProcessing,
       });
       setQuestions(res.questions);
       setActiveIndex(0);
@@ -86,6 +113,7 @@ export default function InterviewPage() {
         focusSkill: currentQuestion.focusArea,
         candidateAnswer: answerText,
         targetRole,
+        allowAiProcessing: account.allowAiProcessing,
       });
 
       const nextEvaluations = {
@@ -160,6 +188,7 @@ export default function InterviewPage() {
                 required
                 value={targetRole}
                 onChange={(e) => setTargetRole(e.target.value)}
+                placeholder="e.g. Full-Stack Software Engineer"
                 className="w-full px-3 py-2 rounded-lg border border-input bg-background text-sm text-foreground"
               />
             </div>

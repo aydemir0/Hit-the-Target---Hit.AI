@@ -3,11 +3,69 @@
 import React, { useState } from 'react';
 import { useWorkspaceStore } from '@/lib/storage/use-workspace-store';
 import type { CandidateProfileInput } from '@/lib/ai/decision-engine';
+import {
+  candidateProfileInputSchema,
+  formatCandidateProfileValidationError,
+} from '@/lib/ai/candidate-input-schema';
 import type { ResumeSourceType } from '@/types';
+
+interface ProfileFormValues {
+  fullName: string;
+  targetRole: string;
+  experienceLevel: string;
+  yearsOfExperience: string;
+  summary: string;
+  skillsInput: string;
+  projectName: string;
+  projectEvidence: string;
+}
+
+function buildProfileFormValues(
+  prof: CandidateProfileInput | null
+): ProfileFormValues {
+  if (!prof) {
+    return {
+      fullName: '',
+      targetRole: '',
+      experienceLevel: 'Unknown',
+      yearsOfExperience: '',
+      summary: '',
+      skillsInput: '',
+      projectName: '',
+      projectEvidence: '',
+    };
+  }
+  return {
+    fullName: typeof prof.fullName === 'string' ? prof.fullName : '',
+    targetRole: typeof prof.targetRole === 'string' ? prof.targetRole : '',
+    experienceLevel:
+      typeof prof.experienceLevel === 'string' && prof.experienceLevel
+        ? prof.experienceLevel
+        : 'Unknown',
+    yearsOfExperience:
+      typeof prof.yearsOfExperience === 'number' &&
+      Number.isFinite(prof.yearsOfExperience)
+        ? String(prof.yearsOfExperience)
+        : '',
+    summary: typeof prof.summary === 'string' ? prof.summary : '',
+    skillsInput: Array.isArray(prof.skills)
+      ? prof.skills.map(String).join(', ')
+      : '',
+    projectName:
+      typeof prof.projects?.[0]?.name === 'string' ? prof.projects[0].name : '',
+    projectEvidence:
+      typeof prof.projects?.[0]?.evidence === 'string'
+        ? prof.projects[0].evidence
+        : '',
+  };
+}
 
 export default function ProfileIntelligencePage() {
   const {
-    activeProfile,
+    account,
+    customProfile,
+    rawCustomProfile,
+    profileNormalizationWarnings,
     isUsingDemoFixture,
     resumes,
     activeResume,
@@ -30,42 +88,61 @@ export default function ProfileIntelligencePage() {
   const [pendingFileName, setPendingFileName] = useState<string | undefined>();
   const [versionLabel, setVersionLabel] = useState('');
 
-  const [fullName, setFullName] = useState(activeProfile.fullName || '');
-  const [targetRole, setTargetRole] = useState(activeProfile.targetRole || '');
-  const [experienceLevel, setExperienceLevel] = useState(
-    activeProfile.experienceLevel || 'Junior'
-  );
-  const [yearsOfExperience, setYearsOfExperience] = useState(
-    activeProfile.yearsOfExperience !== undefined
-      ? String(activeProfile.yearsOfExperience)
-      : ''
-  );
-  const [summary, setSummary] = useState(activeProfile.summary || '');
-  const [skillsInput, setSkillsInput] = useState(
-    (activeProfile.skills || []).join(', ')
-  );
-  const [projectName, setProjectName] = useState(
-    activeProfile.projects?.[0]?.name || ''
-  );
-  const [projectEvidence, setProjectEvidence] = useState(
-    activeProfile.projects?.[0]?.evidence || ''
-  );
+  // Populate editor from unshortened `rawCustomProfile` so users never silently lose saved characters
+  const currentProfileKey = JSON.stringify(rawCustomProfile ?? null);
+  const [draft, setDraft] = useState<{
+    accountId: string;
+    profileKey: string;
+    dirty: boolean;
+    values: ProfileFormValues;
+  } | null>(null);
+
+  const formValues =
+    draft &&
+    draft.accountId === account.userId &&
+    (draft.dirty || draft.profileKey === currentProfileKey)
+      ? draft.values
+      : buildProfileFormValues(rawCustomProfile);
+
+  const {
+    fullName,
+    targetRole,
+    experienceLevel,
+    yearsOfExperience,
+    summary,
+    skillsInput,
+    projectName,
+    projectEvidence,
+  } = formValues;
+
+  const updateField = <K extends keyof ProfileFormValues>(
+    field: K,
+    value: ProfileFormValues[K]
+  ) => {
+    setDraft({
+      accountId: account.userId,
+      profileKey: currentProfileKey,
+      dirty: true,
+      values: {
+        ...formValues,
+        [field]: value,
+      },
+    });
+  };
+
   const [extractionNotes, setExtractionNotes] = useState<string[]>([]);
+  const [truncationWarnings, setTruncationWarnings] = useState<string[]>([]);
 
   // Semantic RAG Retrieval test query
   const [ragQuery, setRagQuery] = useState('');
 
-  const populateFormFromProfile = (prof: CandidateProfileInput) => {
-    setFullName(prof.fullName || '');
-    setTargetRole(prof.targetRole || '');
-    setExperienceLevel(prof.experienceLevel || 'Unknown');
-    setYearsOfExperience(
-      prof.yearsOfExperience !== undefined ? String(prof.yearsOfExperience) : ''
-    );
-    setSummary(prof.summary || '');
-    setSkillsInput((prof.skills || []).join(', '));
-    setProjectName(prof.projects?.[0]?.name || '');
-    setProjectEvidence(prof.projects?.[0]?.evidence || '');
+  const populateFormFromProfile = (prof: CandidateProfileInput, dirty = true) => {
+    setDraft({
+      accountId: account.userId,
+      profileKey: currentProfileKey,
+      dirty,
+      values: buildProfileFormValues(prof),
+    });
   };
 
   const handleParseDocument = async (e: React.FormEvent) => {
@@ -96,11 +173,20 @@ export default function ProfileIntelligencePage() {
         throw new Error(json.error || 'Failed to parse resume document.');
       }
 
-      populateFormFromProfile(json.extractedProfile);
+      const warnings: string[] = Array.isArray(json.truncationWarnings)
+        ? json.truncationWarnings
+        : [];
+      const warningSet = new Set(warnings);
+      const notes: string[] = Array.isArray(json.extractionNotes)
+        ? json.extractionNotes.filter((n: string) => !warningSet.has(n))
+        : [];
+
+      populateFormFromProfile(json.extractedProfile, true);
       setPendingRawText(json.document.cleanText);
       setPendingSourceType(json.document.sourceType);
       setPendingFileName(json.document.fileName);
-      setExtractionNotes(json.extractionNotes || []);
+      setTruncationWarnings(warnings);
+      setExtractionNotes(notes);
       setStatusBanner(
         `Extracted ${json.document.wordCount} words (${json.chunksPreview?.length ?? 0} semantic RAG chunks). Review and confirm the extracted fields below.`
       );
@@ -147,6 +233,15 @@ export default function ProfileIntelligencePage() {
       isDemoFixture: false,
     };
 
+    const validation = candidateProfileInputSchema.safeParse(updatedProfile);
+    if (!validation.success) {
+      setStatusBanner(null);
+      setParseError(formatCandidateProfileValidationError(validation.error));
+      return;
+    }
+
+    const hadCvTruncation = truncationWarnings.length > 0 && Boolean(pendingRawText.trim());
+
     const rawForRag =
       pendingRawText.trim() ||
       [
@@ -172,11 +267,18 @@ export default function ProfileIntelligencePage() {
         approveAndActivate: true,
       });
       setVersionLabel('');
+      setPendingRawText('');
+      setTruncationWarnings([]);
+      setDraft(null);
       setStatusBanner(
-        `Saved & activated ${created.label} (v${created.versionNumber}) with ${created.chunkCount} tenant-isolated RAG vector chunk(s).`
+        `Saved & activated ${created.label} (v${created.versionNumber}) with ${created.chunkCount} tenant-isolated RAG vector chunk(s).${
+          hadCvTruncation ? ' Full unshortened CV text is preserved in this resume version.' : ''
+        }`
       );
     } else {
       saveCandidateProfile(updatedProfile);
+      setTruncationWarnings([]);
+      setDraft(null);
       setStatusBanner('Candidate profile saved and activated.');
     }
   };
@@ -195,6 +297,39 @@ export default function ProfileIntelligencePage() {
           Upload a PDF or DOCX resume (or paste CV text), review extracted facts, manage resume versions, and test user-isolated semantic retrieval.
         </p>
       </div>
+
+      {profileNormalizationWarnings.length > 0 && (
+        <div
+          data-testid="legacy-profile-limit-notice"
+          className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-foreground space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-semibold">
+              Your saved profile exceeds current field limits — your stored data has not been shortened.
+            </p>
+            {customProfile && (
+              <button
+                type="button"
+                onClick={() => {
+                  setParseError(null);
+                  populateFormFromProfile(customProfile, true);
+                }}
+                className="text-xs font-semibold px-3 py-1.5 rounded-md border border-border bg-card hover:bg-muted transition-colors"
+              >
+                Apply Schema-Fitted Shortening to Form
+              </button>
+            )}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Unrelated actions (such as adding job applications) keep your full saved profile intact in storage. While over the limit, AI tools use a shortened copy:
+          </p>
+          <ul className="list-disc pl-5 text-xs space-y-0.5">
+            {profileNormalizationWarnings.map((warning, idx) => (
+              <li key={idx}>{warning}</li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {statusBanner && (
         <div
@@ -304,7 +439,7 @@ export default function ProfileIntelligencePage() {
                         type="button"
                         onClick={() => {
                           activateResumeVersion(ver.id);
-                          populateFormFromProfile(ver.extractedProfile);
+                          setDraft(null);
                         }}
                         className="text-xs font-medium px-2.5 py-1 rounded border border-border bg-card hover:bg-muted"
                       >
@@ -329,6 +464,22 @@ export default function ProfileIntelligencePage() {
             </p>
           </div>
 
+          {truncationWarnings.length > 0 && (
+            <div
+              data-testid="cv-truncation-warning"
+              className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-foreground space-y-1.5"
+            >
+              <p className="font-semibold">
+                Some extracted CV sections were shortened to fit structured profile field limits (your full CV text is still saved with the resume version and RAG chunks):
+              </p>
+              <ul className="list-disc pl-5 space-y-0.5">
+                {truncationWarnings.map((warning, idx) => (
+                  <li key={idx}>{warning}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {extractionNotes.length > 0 && (
             <ul className="rounded-lg bg-muted p-3 text-xs text-muted-foreground list-disc pl-5 space-y-1">
               {extractionNotes.map((note, idx) => (
@@ -350,7 +501,7 @@ export default function ProfileIntelligencePage() {
                   id="profile-fullname"
                   type="text"
                   value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
+                  onChange={(e) => updateField('fullName', e.target.value)}
                   placeholder="e.g. Deniz Kaya"
                   className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                 />
@@ -367,7 +518,7 @@ export default function ProfileIntelligencePage() {
                   id="profile-target-role"
                   type="text"
                   value={targetRole}
-                  onChange={(e) => setTargetRole(e.target.value)}
+                  onChange={(e) => updateField('targetRole', e.target.value)}
                   placeholder="e.g. Full-Stack Software Engineer"
                   className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                 />
@@ -383,7 +534,7 @@ export default function ProfileIntelligencePage() {
                 <select
                   id="profile-seniority"
                   value={experienceLevel}
-                  onChange={(e) => setExperienceLevel(e.target.value)}
+                  onChange={(e) => updateField('experienceLevel', e.target.value)}
                   className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                 >
                   <option value="Intern">Intern</option>
@@ -408,7 +559,7 @@ export default function ProfileIntelligencePage() {
                   max="40"
                   step="0.5"
                   value={yearsOfExperience}
-                  onChange={(e) => setYearsOfExperience(e.target.value)}
+                  onChange={(e) => updateField('yearsOfExperience', e.target.value)}
                   placeholder="e.g. 2"
                   className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                 />
@@ -426,7 +577,7 @@ export default function ProfileIntelligencePage() {
                 id="profile-skills"
                 type="text"
                 value={skillsInput}
-                onChange={(e) => setSkillsInput(e.target.value)}
+                onChange={(e) => updateField('skillsInput', e.target.value)}
                 placeholder="TypeScript, React, Next.js, Node.js, PostgreSQL, Docker"
                 className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
               />
@@ -443,7 +594,8 @@ export default function ProfileIntelligencePage() {
                 id="profile-summary"
                 rows={2}
                 value={summary}
-                onChange={(e) => setSummary(e.target.value)}
+                onChange={(e) => updateField('summary', e.target.value)}
+                placeholder="Brief summary of your verified experience and core stack..."
                 className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
               />
             </div>
@@ -460,7 +612,7 @@ export default function ProfileIntelligencePage() {
                   id="profile-project-name"
                   type="text"
                   value={projectName}
-                  onChange={(e) => setProjectName(e.target.value)}
+                  onChange={(e) => updateField('projectName', e.target.value)}
                   placeholder="e.g. Hit.AI Platform"
                   className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                 />
@@ -476,7 +628,7 @@ export default function ProfileIntelligencePage() {
                   id="profile-project-evidence"
                   type="text"
                   value={projectEvidence}
-                  onChange={(e) => setProjectEvidence(e.target.value)}
+                  onChange={(e) => updateField('projectEvidence', e.target.value)}
                   placeholder="Concrete technologies built, tested, and shipped..."
                   className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                 />
