@@ -1,15 +1,17 @@
 'use server';
 
 import { headers } from 'next/headers';
-import { z } from 'zod';
 import {
   checkDistributedRateLimit,
   withConcurrencyGuard,
 } from '@/lib/ai/ai-request-guard';
 import {
-  candidateProfileInputSchema,
-  ragChunksSchema,
-} from '@/lib/ai/candidate-input-schema';
+  coverLetterInputSchema,
+  formatCareerActionValidationError,
+  interviewEvalSchema,
+  interviewStartSchema,
+  linkedInInputSchema,
+} from '@/lib/ai/career-action-schemas';
 import type {
   CandidateProfileInput,
   CandidateResumeChunk,
@@ -48,21 +50,6 @@ async function resolveCandidate(
   return loadDefaultProfile();
 }
 
-const coverLetterInputSchema = z.object({
-  companyName: z.string().trim().min(1, 'Company name is required').max(140),
-  jobTitle: z.string().trim().min(1, 'Job title is required').max(140),
-  jobDescription: z
-    .string()
-    .trim()
-    .min(15, 'Job description must be at least 15 characters')
-    .max(20000),
-  tone: z.enum(['professional', 'confident', 'concise']),
-  length: z.enum(['short', 'standard', 'detailed']),
-  candidate: candidateProfileInputSchema.optional(),
-  ragChunks: ragChunksSchema.optional(),
-  allowAiProcessing: z.boolean().optional(),
-});
-
 export async function createCoverLetterAction(input: {
   companyName: string;
   jobTitle: string;
@@ -73,7 +60,13 @@ export async function createCoverLetterAction(input: {
   ragChunks?: CandidateResumeChunk[];
   allowAiProcessing?: boolean;
 }): Promise<CoverLetterResult> {
-  const parsed = coverLetterInputSchema.parse(input);
+  const validation = coverLetterInputSchema.safeParse(input);
+  if (!validation.success) {
+    throw new Error(
+      formatCareerActionValidationError('cover-letter', validation.error)
+    );
+  }
+  const parsed = validation.data;
   const clientId = await resolveClientIdentity();
   const rl = await checkDistributedRateLimit(clientId, 'cover-letter', 15);
   if (!rl.allowed) {
@@ -95,14 +88,6 @@ export async function createCoverLetterAction(input: {
   });
 }
 
-const interviewStartSchema = z.object({
-  targetRole: z.string().trim().min(2, 'Target role is required').max(140),
-  jobDescription: z.string().max(20000).default(''),
-  count: z.number().int().min(2).max(8).default(4),
-  candidate: candidateProfileInputSchema.optional(),
-  allowAiProcessing: z.boolean().optional(),
-});
-
 export async function startInterviewSessionAction(input: {
   targetRole: string;
   jobDescription?: string;
@@ -114,7 +99,13 @@ export async function startInterviewSessionAction(input: {
   isDemo: boolean;
   provider: string;
 }> {
-  const parsed = interviewStartSchema.parse(input);
+  const validation = interviewStartSchema.safeParse(input);
+  if (!validation.success) {
+    throw new Error(
+      formatCareerActionValidationError('interview-start', validation.error)
+    );
+  }
+  const parsed = validation.data;
   const clientId = await resolveClientIdentity();
   const rl = await checkDistributedRateLimit(clientId, 'interview-start', 15);
   if (!rl.allowed) {
@@ -133,19 +124,6 @@ export async function startInterviewSessionAction(input: {
   });
 }
 
-const interviewEvalSchema = z.object({
-  question: z.string().trim().min(5).max(2000),
-  category: z.enum(['technical', 'behavioral']),
-  focusSkill: z.string().trim().min(1).max(120),
-  candidateAnswer: z
-    .string()
-    .trim()
-    .min(5, 'Please write your answer first')
-    .max(8000),
-  targetRole: z.string().trim().min(2).max(140),
-  allowAiProcessing: z.boolean().optional(),
-});
-
 export async function evaluateInterviewAnswerAction(input: {
   question: string;
   category: 'technical' | 'behavioral';
@@ -154,7 +132,13 @@ export async function evaluateInterviewAnswerAction(input: {
   targetRole: string;
   allowAiProcessing?: boolean;
 }): Promise<InterviewAnswerEvaluation> {
-  const parsed = interviewEvalSchema.parse(input);
+  const validation = interviewEvalSchema.safeParse(input);
+  if (!validation.success) {
+    throw new Error(
+      formatCareerActionValidationError('interview-eval', validation.error)
+    );
+  }
+  const parsed = validation.data;
   const clientId = await resolveClientIdentity();
   const rl = await checkDistributedRateLimit(clientId, 'interview-eval', 20);
   if (!rl.allowed) {
@@ -173,17 +157,6 @@ export async function evaluateInterviewAnswerAction(input: {
   );
 }
 
-const linkedInInputSchema = z.object({
-  targetRole: z.string().trim().min(2, 'Target role is required').max(140),
-  headline: z.string().max(400).default(''),
-  summary: z.string().max(4000).default(''),
-  experienceText: z.string().max(10000).default(''),
-  skillsText: z.string().max(3000).default(''),
-  projectsText: z.string().max(6000).default(''),
-  candidate: candidateProfileInputSchema.optional(),
-  allowAiProcessing: z.boolean().optional(),
-});
-
 export async function analyzeLinkedInAction(input: {
   targetRole: string;
   headline: string;
@@ -194,15 +167,22 @@ export async function analyzeLinkedInAction(input: {
   candidate?: CandidateProfileInput;
   allowAiProcessing?: boolean;
 }): Promise<LinkedInOptimizationResult> {
-  const parsed = linkedInInputSchema.parse(input);
+  const validation = linkedInInputSchema.safeParse(input);
+  if (!validation.success) {
+    throw new Error(
+      formatCareerActionValidationError('linkedin', validation.error)
+    );
+  }
+  const parsed = validation.data;
   if (
     !parsed.headline.trim() &&
     !parsed.summary.trim() &&
     !parsed.experienceText.trim() &&
-    !parsed.skillsText.trim()
+    !parsed.skillsText.trim() &&
+    !parsed.projectsText.trim()
   ) {
     throw new Error(
-      'Please paste at least your LinkedIn headline, summary, or experience content.'
+      'Please paste at least your LinkedIn headline, summary, experience, or skills/projects content.'
     );
   }
 
