@@ -56,12 +56,20 @@ export default function SettingsPage() {
           setErrorMsg(error.message);
           return;
         }
+        if (!data.user?.id || !data.session) {
+          setPasswordInput('');
+          setStatusMsg(
+            'Supabase account registered. Confirm your email if required, then sign in with your password.'
+          );
+          return;
+        }
         switchOrCreateAccount({
           email: cleanEmail,
           displayName: displayNameInput,
           authProvider: 'supabase',
-          userId: data.user?.id,
+          verifiedSupabaseUserId: data.user.id,
         });
+        setPasswordInput('');
         setStatusMsg('Supabase account registered and isolated session activated.');
       } else {
         const { data, error } = await supabase.auth.signInWithPassword({
@@ -72,20 +80,29 @@ export default function SettingsPage() {
           setErrorMsg(error.message);
           return;
         }
+        if (!data.user?.id) {
+          setErrorMsg('Authentication failed: missing verified user session.');
+          return;
+        }
         switchOrCreateAccount({
           email: cleanEmail,
           displayName: displayNameInput,
           authProvider: 'supabase',
-          userId: data.user?.id,
+          verifiedSupabaseUserId: data.user.id,
         });
+        setPasswordInput('');
         setStatusMsg('Signed in with Supabase Auth.');
       }
     } else {
-      switchOrCreateAccount({
+      const switchRes = switchOrCreateAccount({
         email: cleanEmail,
         displayName: displayNameInput || undefined,
         authProvider: 'local-isolated',
       });
+      if (!switchRes.ok) {
+        setErrorMsg(switchRes.error);
+        return;
+      }
       setEmailInput('');
       setDisplayNameInput('');
       setStatusMsg(
@@ -114,6 +131,10 @@ export default function SettingsPage() {
     a.click();
     URL.revokeObjectURL(url);
   };
+
+  const switchableLocalAccounts = !supabaseReady
+    ? accounts.filter((acc) => acc.authProvider === 'local-isolated')
+    : [];
 
   return (
     <div className="w-full max-w-5xl mx-auto py-8 px-4 sm:px-6 lg:px-8 space-y-8">
@@ -157,11 +178,16 @@ export default function SettingsPage() {
           </div>
 
           {!supabaseReady && (
-            <p className="text-xs text-muted-foreground leading-relaxed">
-              Supabase environment variables (<code>NEXT_PUBLIC_SUPABASE_URL</code> and{' '}
-              <code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code>) are not set in this environment. You can create or switch isolated local accounts below to verify zero cross-user data leakage, and run the versioned SQL migrations in{' '}
-              <code>supabase/migrations/</code> when connecting your Supabase project.
-            </p>
+            <div className="space-y-2.5">
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                Supabase environment variables (<code>NEXT_PUBLIC_SUPABASE_URL</code> and{' '}
+                <code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code>) are not set in this environment. You can create or switch isolated local accounts below to verify zero cross-user data leakage, and run the versioned SQL migrations in{' '}
+                <code>supabase/migrations/</code> when connecting your Supabase project.
+              </p>
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-foreground">
+                <strong>Notice:</strong> Local workspace accounts are <strong>not password-protected</strong>. Anyone with access to this browser profile can switch between local accounts without a password. Configure Supabase Auth for password-protected authentication.
+              </div>
+            </div>
           )}
 
           <div className="p-3.5 rounded-lg border border-border bg-muted/40 text-xs space-y-1">
@@ -173,13 +199,13 @@ export default function SettingsPage() {
             </div>
           </div>
 
-          {accounts.length > 1 && (
+          {switchableLocalAccounts.length > 1 && (
             <div className="space-y-2">
               <div className="text-xs font-semibold text-muted-foreground">
-                Switch Isolated Account
+                Switch Local Account (No Password)
               </div>
               <div className="flex flex-wrap gap-2">
-                {accounts.map((acc) => (
+                {switchableLocalAccounts.map((acc) => (
                   <button
                     key={acc.userId}
                     type="button"
