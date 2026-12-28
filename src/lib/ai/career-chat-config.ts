@@ -1,7 +1,7 @@
 // Centralized configuration for the Career Analysis Chat
 
-// Default to Claude 3.5 Sonnet if not overridden by the environment
-export const DEFAULT_MODEL = 'claude-3-5-sonnet-20241022';
+// Default to active Claude Sonnet 5.6 if not overridden by the environment
+export const DEFAULT_MODEL = 'claude-sonnet-5-6';
 
 export const MAX_OUTPUT_TOKENS = 1500;
 
