@@ -21,7 +21,7 @@ import { computeFollowUpAlerts } from '@/lib/features/tracker-utils';
 export default function Home() {
   const {
     account,
-    activeProfile,
+    customProfile,
     isUsingDemoFixture,
     resumes,
     applications,
@@ -74,11 +74,10 @@ export default function Home() {
         >
           <div className="space-y-1">
             <h2 className="text-sm font-semibold text-foreground">
-              Demo Candidate Fixture Active
+              Personal Candidate Profile Not Configured Yet
             </h2>
             <p className="text-sm text-muted-foreground">
-              You are currently previewing HIT.AI with the labeled demo fixture (
-              {activeProfile.targetRole}). Upload a PDF/DOCX resume or paste your CV text to run personalized, RAG-grounded analyses.
+              Upload a PDF/DOCX resume or paste your CV text on the Profile page to unlock personalized cover letters, interview practice, LinkedIn audits, and RAG-grounded job analyses.
             </p>
           </div>
           <Link
@@ -128,7 +127,7 @@ export default function Home() {
               {resumes.length}
             </div>
             <div className="mt-1 text-xs text-muted-foreground">
-              {(activeProfile.skills || []).length} verified skills indexed
+              {(customProfile?.skills || []).length} verified skills indexed
             </div>
           </div>
 

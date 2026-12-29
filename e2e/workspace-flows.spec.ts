@@ -149,7 +149,38 @@ test.describe('Phase 9 — Responsive Layouts, WCAG Accessibility & End-to-End W
   test('Cover Letter Generator and Interview Simulator workflows execute end-to-end without paid API keys', async ({
     page,
   }) => {
-    // Cover Letter Generator
+    // 1. Without a saved profile, Cover Letter directs user to /profile and refuses silent Demo Candidate output
+    await page.goto('/cover-letter');
+    await expect(
+      page.getByRole('link', { name: /Set Up Profile/i })
+    ).toHaveAttribute('href', '/profile');
+    await page.getByLabel(/Company Name/i).fill('Linear');
+    await page.getByLabel(/Target Job Title/i).fill('Product Engineer');
+    await page
+      .getByLabel(/Job Description/i)
+      .fill(
+        'Hiring Product Engineer experienced with React, TypeScript, Next.js, and automated testing.'
+      );
+    await page
+      .getByRole('button', { name: 'Generate Cover Letter', exact: true })
+      .click();
+    await expect(
+      page.getByText(/No personal candidate profile saved yet/i)
+    ).toContainText('/profile');
+
+    // 2. Save a real personal profile on /profile, then run real Cover Letter & Interview workflows
+    await page.goto('/profile');
+    await page.getByLabel(/Full Name/i).fill('Deniz Kaya');
+    await page.getByLabel(/Target Role/i).fill('Full-Stack Software Engineer');
+    await page
+      .getByLabel(/Verified Skills/i)
+      .fill('React, TypeScript, Next.js');
+    await page
+      .getByRole('button', { name: /Approve & Save Active Profile/i })
+      .click();
+    await expect(page.getByText(/Saved & activated/i)).toBeVisible();
+
+    // Cover Letter Generator with real saved profile
     await page.goto('/cover-letter');
     await page.getByLabel(/Company Name/i).fill('Linear');
     await page.getByLabel(/Target Job Title/i).fill('Product Engineer');
@@ -158,17 +189,27 @@ test.describe('Phase 9 — Responsive Layouts, WCAG Accessibility & End-to-End W
       .fill(
         'Hiring Product Engineer experienced with React, TypeScript, Next.js, and automated testing.'
       );
-    await page.getByRole('button', { name: /Generate Cover Letter/i }).click();
+    await page
+      .getByRole('button', { name: 'Generate Cover Letter', exact: true })
+      .click();
 
     await expect(page.getByLabel(/Editable Cover Letter/i)).toContainText(
       'Linear'
     );
+    await expect(page.getByLabel(/Editable Cover Letter/i)).toContainText(
+      'Deniz Kaya'
+    );
+    await expect(page.getByLabel(/Editable Cover Letter/i)).not.toContainText(
+      'Demo Candidate (Fixture)'
+    );
     await expect(page.getByText(/Verified Evidence Used/i)).toBeVisible();
 
-    // Interview Simulator
+    // Interview Simulator with real saved profile
     await page.goto('/interview');
     await page.getByLabel(/Target Role/i).fill('Full-Stack Software Engineer');
-    await page.getByRole('button', { name: /Generate Question Set/i }).click();
+    await page
+      .getByRole('button', { name: 'Generate Question Set', exact: true })
+      .click();
     await expect(page.getByLabel(/Your Answer/i)).toBeVisible();
 
     await page

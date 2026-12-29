@@ -12,7 +12,6 @@ export default function SettingsPage() {
   const {
     account,
     accounts,
-    activeProfile,
     rawCustomProfile,
     resumes,
     applications,
@@ -115,7 +114,7 @@ export default function SettingsPage() {
     const bundle = {
       exportedAt: new Date().toISOString(),
       account,
-      profile: rawCustomProfile ?? activeProfile,
+      profile: rawCustomProfile ?? null,
       resumes,
       applications,
       analyses,

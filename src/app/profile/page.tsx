@@ -4,10 +4,31 @@ import React, { useState } from 'react';
 import { useWorkspaceStore } from '@/lib/storage/use-workspace-store';
 import type { CandidateProfileInput } from '@/lib/ai/decision-engine';
 import {
+  CANDIDATE_PROFILE_LIMITS,
   candidateProfileInputSchema,
   formatCandidateProfileValidationError,
 } from '@/lib/ai/candidate-input-schema';
 import type { ResumeSourceType } from '@/types';
+
+interface EditableExperienceRow {
+  role: string;
+  company: string;
+  duration: string;
+  description: string;
+}
+
+interface EditableProjectRow {
+  name: string;
+  evidence: string;
+  description?: string;
+  technologies?: string[];
+}
+
+interface EditableEducationRow {
+  degree: string;
+  institution: string;
+  year: string;
+}
 
 interface ProfileFormValues {
   fullName: string;
@@ -16,8 +37,12 @@ interface ProfileFormValues {
   yearsOfExperience: string;
   summary: string;
   skillsInput: string;
-  projectName: string;
-  projectEvidence: string;
+  experiences: EditableExperienceRow[];
+  projects: EditableProjectRow[];
+  education: EditableEducationRow[];
+  excludedSkills?: string[];
+  constraints?: string[];
+  workModePreference?: CandidateProfileInput['workModePreference'];
 }
 
 function buildProfileFormValues(
@@ -31,10 +56,42 @@ function buildProfileFormValues(
       yearsOfExperience: '',
       summary: '',
       skillsInput: '',
-      projectName: '',
-      projectEvidence: '',
+      experiences: [],
+      projects: [{ name: '', evidence: '' }],
+      education: [],
     };
   }
+
+  const mappedExperiences: EditableExperienceRow[] = Array.isArray(prof.experiences)
+    ? prof.experiences.map((exp) => ({
+        role: typeof exp?.role === 'string' ? exp.role : '',
+        company: typeof exp?.company === 'string' ? exp.company : '',
+        duration: typeof exp?.duration === 'string' ? exp.duration : '',
+        description: typeof exp?.description === 'string' ? exp.description : '',
+      }))
+    : [];
+
+  const mappedProjects: EditableProjectRow[] =
+    Array.isArray(prof.projects) && prof.projects.length > 0
+      ? prof.projects.map((proj) => ({
+          name: typeof proj?.name === 'string' ? proj.name : '',
+          evidence: typeof proj?.evidence === 'string' ? proj.evidence : '',
+          description:
+            typeof proj?.description === 'string' ? proj.description : undefined,
+          technologies: Array.isArray(proj?.technologies)
+            ? proj.technologies.map(String)
+            : undefined,
+        }))
+      : [{ name: '', evidence: '' }];
+
+  const mappedEducation: EditableEducationRow[] = Array.isArray(prof.education)
+    ? prof.education.map((edu) => ({
+        degree: typeof edu?.degree === 'string' ? edu.degree : '',
+        institution: typeof edu?.institution === 'string' ? edu.institution : '',
+        year: typeof edu?.year === 'string' ? edu.year : '',
+      }))
+    : [];
+
   return {
     fullName: typeof prof.fullName === 'string' ? prof.fullName : '',
     targetRole: typeof prof.targetRole === 'string' ? prof.targetRole : '',
@@ -51,12 +108,16 @@ function buildProfileFormValues(
     skillsInput: Array.isArray(prof.skills)
       ? prof.skills.map(String).join(', ')
       : '',
-    projectName:
-      typeof prof.projects?.[0]?.name === 'string' ? prof.projects[0].name : '',
-    projectEvidence:
-      typeof prof.projects?.[0]?.evidence === 'string'
-        ? prof.projects[0].evidence
-        : '',
+    experiences: mappedExperiences,
+    projects: mappedProjects,
+    education: mappedEducation,
+    excludedSkills: Array.isArray(prof.excludedSkills)
+      ? prof.excludedSkills.map(String)
+      : undefined,
+    constraints: Array.isArray(prof.constraints)
+      ? prof.constraints.map(String)
+      : undefined,
+    workModePreference: prof.workModePreference,
   };
 }
 
@@ -111,8 +172,9 @@ export default function ProfileIntelligencePage() {
     yearsOfExperience,
     summary,
     skillsInput,
-    projectName,
-    projectEvidence,
+    experiences,
+    projects,
+    education,
   } = formValues;
 
   const updateField = <K extends keyof ProfileFormValues>(
@@ -128,6 +190,79 @@ export default function ProfileIntelligencePage() {
         [field]: value,
       },
     });
+  };
+
+  const updateExperienceRow = (
+    index: number,
+    patch: Partial<EditableExperienceRow>
+  ) => {
+    const next = experiences.map((row, idx) =>
+      idx === index ? { ...row, ...patch } : row
+    );
+    updateField('experiences', next);
+  };
+
+  const addExperienceRow = () => {
+    if (experiences.length >= CANDIDATE_PROFILE_LIMITS.experiencesMaxItems) return;
+    updateField('experiences', [
+      ...experiences,
+      { role: '', company: '', duration: '', description: '' },
+    ]);
+  };
+
+  const removeExperienceRow = (index: number) => {
+    updateField(
+      'experiences',
+      experiences.filter((_, idx) => idx !== index)
+    );
+  };
+
+  const updateProjectRow = (
+    index: number,
+    patch: Partial<EditableProjectRow>
+  ) => {
+    const next = projects.map((row, idx) =>
+      idx === index ? { ...row, ...patch } : row
+    );
+    updateField('projects', next);
+  };
+
+  const addProjectRow = () => {
+    if (projects.length >= CANDIDATE_PROFILE_LIMITS.projectsMaxItems) return;
+    updateField('projects', [...projects, { name: '', evidence: '' }]);
+  };
+
+  const removeProjectRow = (index: number) => {
+    const remaining = projects.filter((_, idx) => idx !== index);
+    updateField(
+      'projects',
+      remaining.length > 0 ? remaining : [{ name: '', evidence: '' }]
+    );
+  };
+
+  const updateEducationRow = (
+    index: number,
+    patch: Partial<EditableEducationRow>
+  ) => {
+    const next = education.map((row, idx) =>
+      idx === index ? { ...row, ...patch } : row
+    );
+    updateField('education', next);
+  };
+
+  const addEducationRow = () => {
+    if (education.length >= CANDIDATE_PROFILE_LIMITS.educationMaxItems) return;
+    updateField('education', [
+      ...education,
+      { degree: '', institution: '', year: '' },
+    ]);
+  };
+
+  const removeEducationRow = (index: number) => {
+    updateField(
+      'education',
+      education.filter((_, idx) => idx !== index)
+    );
   };
 
   const [extractionNotes, setExtractionNotes] = useState<string[]>([]);
@@ -211,6 +346,56 @@ export default function ProfileIntelligencePage() {
       .map((s) => s.trim())
       .filter(Boolean);
 
+    const cleanedExperiences: NonNullable<CandidateProfileInput['experiences']> =
+      experiences
+        .map((exp) => ({
+          role: exp.role.trim() || undefined,
+          company: exp.company.trim() || undefined,
+          duration: exp.duration.trim() || undefined,
+          description: exp.description.trim() || undefined,
+        }))
+        .filter(
+          (exp) =>
+            Boolean(exp.role) ||
+            Boolean(exp.company) ||
+            Boolean(exp.duration) ||
+            Boolean(exp.description)
+        );
+
+    const cleanedProjects: NonNullable<CandidateProfileInput['projects']> =
+      projects
+        .filter(
+          (proj) =>
+            Boolean(proj.name.trim()) ||
+            Boolean(proj.evidence.trim()) ||
+            Boolean(proj.description?.trim())
+        )
+        .map((proj) => ({
+          name: proj.name.trim() || 'Featured Project',
+          evidence:
+            proj.evidence.trim() ||
+            proj.description?.trim() ||
+            proj.name.trim(),
+          ...(proj.description?.trim()
+            ? { description: proj.description.trim() }
+            : {}),
+          ...(Array.isArray(proj.technologies) && proj.technologies.length > 0
+            ? { technologies: proj.technologies }
+            : {}),
+        }));
+
+    const cleanedEducation: NonNullable<CandidateProfileInput['education']> =
+      education
+        .map((edu) => ({
+          degree: edu.degree.trim() || undefined,
+          institution: edu.institution.trim() || undefined,
+          year: edu.year.trim() || undefined,
+        }))
+        .filter(
+          (edu) =>
+            Boolean(edu.degree) || Boolean(edu.institution) || Boolean(edu.year)
+        );
+
     const updatedProfile: CandidateProfileInput = {
       fullName: fullName.trim() || undefined,
       targetRole: targetRole.trim() || undefined,
@@ -221,15 +406,18 @@ export default function ProfileIntelligencePage() {
           : undefined,
       summary: summary.trim() || undefined,
       skills: cleanedSkills,
-      projects:
-        projectName.trim() || projectEvidence.trim()
-          ? [
-              {
-                name: projectName.trim() || 'Featured Project',
-                evidence: projectEvidence.trim() || projectName.trim(),
-              },
-            ]
-          : [],
+      ...(cleanedExperiences.length > 0 ? { experiences: cleanedExperiences } : {}),
+      projects: cleanedProjects,
+      ...(cleanedEducation.length > 0 ? { education: cleanedEducation } : {}),
+      ...(formValues.excludedSkills && formValues.excludedSkills.length > 0
+        ? { excludedSkills: formValues.excludedSkills }
+        : {}),
+      ...(formValues.constraints && formValues.constraints.length > 0
+        ? { constraints: formValues.constraints }
+        : {}),
+      ...(formValues.workModePreference
+        ? { workModePreference: formValues.workModePreference }
+        : {}),
       isDemoFixture: false,
     };
 
@@ -240,28 +428,58 @@ export default function ProfileIntelligencePage() {
       return;
     }
 
-    const hadCvTruncation = truncationWarnings.length > 0 && Boolean(pendingRawText.trim());
+    const hasNewParsedCv = Boolean(pendingRawText.trim());
+    const hadCvTruncation = truncationWarnings.length > 0 && hasNewParsedCv;
+    const existingActiveRawText = activeResume?.rawText?.trim() || '';
 
-    const rawForRag =
-      pendingRawText.trim() ||
-      [
-        fullName,
-        targetRole,
-        summary ? `Summary\n${summary}` : '',
-        cleanedSkills.length > 0 ? `Skills\n${cleanedSkills.join(', ')}` : '',
-        projectEvidence ? `Projects\n${projectName}\n- ${projectEvidence}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n\n');
+    const rawForRag = hasNewParsedCv
+      ? pendingRawText.trim()
+      : existingActiveRawText ||
+        [
+          fullName,
+          targetRole,
+          summary ? `Summary\n${summary}` : '',
+          cleanedSkills.length > 0 ? `Skills\n${cleanedSkills.join(', ')}` : '',
+          cleanedExperiences.length > 0
+            ? `Experience\n${cleanedExperiences
+                .map(
+                  (exp) =>
+                    `${[exp.role, exp.company].filter(Boolean).join(' — ')}${exp.duration ? ` (${exp.duration})` : ''}${exp.description ? `\n- ${exp.description}` : ''}`
+                )
+                .join('\n')}`
+            : '',
+          cleanedProjects.length > 0
+            ? `Projects\n${cleanedProjects
+                .map((p) => `${p.name || 'Project'}\n- ${p.evidence || ''}`)
+                .join('\n')}`
+            : '',
+          cleanedEducation.length > 0
+            ? `Education\n${cleanedEducation
+                .map(
+                  (ed) =>
+                    `${[ed.degree, ed.institution].filter(Boolean).join(' — ')}${ed.year ? ` (${ed.year})` : ''}`
+                )
+                .join('\n')}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+
+    const sourceTypeForSave = hasNewParsedCv
+      ? pendingSourceType
+      : (activeResume?.sourceType ?? 'text');
+    const fileNameForSave = hasNewParsedCv
+      ? pendingFileName
+      : activeResume?.fileName;
 
     if (rawForRag.length >= 15) {
       const created = addResumeVersion({
         label:
           versionLabel.trim() ||
-          pendingFileName ||
+          fileNameForSave ||
           `Verified Profile v${resumes.length + 1}`,
-        sourceType: pendingSourceType,
-        fileName: pendingFileName,
+        sourceType: sourceTypeForSave,
+        fileName: fileNameForSave,
         rawText: rawForRag,
         extractedProfile: updatedProfile,
         approveAndActivate: true,
@@ -600,39 +818,305 @@ export default function ProfileIntelligencePage() {
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div>
-                <label
-                  htmlFor="profile-project-name"
-                  className="block text-sm font-medium text-foreground mb-1"
+            {/* Multi-item Projects Editor */}
+            <div className="space-y-3 pt-2 border-t border-border">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-foreground">
+                  Projects ({projects.length})
+                </h3>
+                <button
+                  type="button"
+                  onClick={addProjectRow}
+                  disabled={
+                    projects.length >= CANDIDATE_PROFILE_LIMITS.projectsMaxItems
+                  }
+                  className="text-xs font-medium px-2.5 py-1 rounded border border-border bg-background text-foreground hover:bg-muted disabled:opacity-50"
                 >
-                  Key Project / Role Title
-                </label>
-                <input
-                  id="profile-project-name"
-                  type="text"
-                  value={projectName}
-                  onChange={(e) => updateField('projectName', e.target.value)}
-                  placeholder="e.g. Hit.AI Platform"
-                  className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-                />
+                  + Add Project
+                </button>
               </div>
-              <div className="sm:col-span-2">
-                <label
-                  htmlFor="profile-project-evidence"
-                  className="block text-sm font-medium text-foreground mb-1"
+              {projects.map((proj, idx) => {
+                const nameId =
+                  idx === 0
+                    ? 'profile-project-name'
+                    : `profile-project-name-${idx}`;
+                const evidenceId =
+                  idx === 0
+                    ? 'profile-project-evidence'
+                    : `profile-project-evidence-${idx}`;
+                const nameLabel =
+                  idx === 0
+                    ? 'Key Project / Role Title'
+                    : `Project #${idx + 1} Title`;
+                const evidenceLabel =
+                  idx === 0
+                    ? 'Key Project / Experience Evidence'
+                    : `Project #${idx + 1} Evidence`;
+
+                return (
+                  <div
+                    key={idx}
+                    className="grid grid-cols-1 sm:grid-cols-12 gap-3 rounded-lg border border-border/70 bg-muted/20 p-3"
+                  >
+                    <div className="sm:col-span-4">
+                      <label
+                        htmlFor={nameId}
+                        className="block text-sm font-medium text-foreground mb-1"
+                      >
+                        {nameLabel}
+                      </label>
+                      <input
+                        id={nameId}
+                        type="text"
+                        value={proj.name}
+                        onChange={(e) =>
+                          updateProjectRow(idx, { name: e.target.value })
+                        }
+                        placeholder="e.g. Hit.AI Platform"
+                        className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                      />
+                    </div>
+                    <div
+                      className={
+                        projects.length > 1 ? 'sm:col-span-7' : 'sm:col-span-8'
+                      }
+                    >
+                      <label
+                        htmlFor={evidenceId}
+                        className="block text-sm font-medium text-foreground mb-1"
+                      >
+                        {evidenceLabel}
+                      </label>
+                      <input
+                        id={evidenceId}
+                        type="text"
+                        value={proj.evidence}
+                        onChange={(e) =>
+                          updateProjectRow(idx, { evidence: e.target.value })
+                        }
+                        placeholder="Concrete technologies built, tested, and shipped..."
+                        className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                      />
+                    </div>
+                    {projects.length > 1 && (
+                      <div className="sm:col-span-1 flex items-end">
+                        <button
+                          type="button"
+                          onClick={() => removeProjectRow(idx)}
+                          aria-label={`Remove Project #${idx + 1}`}
+                          className="w-full px-2 py-2 rounded-lg border border-border bg-background text-xs font-medium text-foreground hover:bg-muted"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Multi-item Work Experience Editor */}
+            <div className="space-y-3 pt-2 border-t border-border">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-foreground">
+                  Work Experience ({experiences.length})
+                </h3>
+                <button
+                  type="button"
+                  onClick={addExperienceRow}
+                  disabled={
+                    experiences.length >=
+                    CANDIDATE_PROFILE_LIMITS.experiencesMaxItems
+                  }
+                  className="text-xs font-medium px-2.5 py-1 rounded border border-border bg-background text-foreground hover:bg-muted disabled:opacity-50"
                 >
-                  Key Project / Experience Evidence
-                </label>
-                <input
-                  id="profile-project-evidence"
-                  type="text"
-                  value={projectEvidence}
-                  onChange={(e) => updateField('projectEvidence', e.target.value)}
-                  placeholder="Concrete technologies built, tested, and shipped..."
-                  className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-                />
+                  + Add Experience
+                </button>
               </div>
+              {experiences.map((exp, idx) => (
+                <div
+                  key={idx}
+                  className="rounded-lg border border-border/70 bg-muted/20 p-3 space-y-3"
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label
+                        htmlFor={`profile-exp-role-${idx}`}
+                        className="block text-xs font-medium text-foreground mb-1"
+                      >
+                        Experience #{idx + 1} Role
+                      </label>
+                      <input
+                        id={`profile-exp-role-${idx}`}
+                        type="text"
+                        value={exp.role}
+                        onChange={(e) =>
+                          updateExperienceRow(idx, { role: e.target.value })
+                        }
+                        placeholder="e.g. Software Engineer"
+                        className="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor={`profile-exp-company-${idx}`}
+                        className="block text-xs font-medium text-foreground mb-1"
+                      >
+                        Experience #{idx + 1} Company
+                      </label>
+                      <input
+                        id={`profile-exp-company-${idx}`}
+                        type="text"
+                        value={exp.company}
+                        onChange={(e) =>
+                          updateExperienceRow(idx, { company: e.target.value })
+                        }
+                        placeholder="e.g. CloudScale"
+                        className="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor={`profile-exp-duration-${idx}`}
+                        className="block text-xs font-medium text-foreground mb-1"
+                      >
+                        Experience #{idx + 1} Duration
+                      </label>
+                      <input
+                        id={`profile-exp-duration-${idx}`}
+                        type="text"
+                        value={exp.duration}
+                        onChange={(e) =>
+                          updateExperienceRow(idx, { duration: e.target.value })
+                        }
+                        placeholder="e.g. 2022 - Present"
+                        className="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-3 sm:items-end">
+                    <div className="flex-1">
+                      <label
+                        htmlFor={`profile-exp-description-${idx}`}
+                        className="block text-xs font-medium text-foreground mb-1"
+                      >
+                        Experience #{idx + 1} Description
+                      </label>
+                      <input
+                        id={`profile-exp-description-${idx}`}
+                        type="text"
+                        value={exp.description}
+                        onChange={(e) =>
+                          updateExperienceRow(idx, {
+                            description: e.target.value,
+                          })
+                        }
+                        placeholder="Key systems built and verified engineering impact..."
+                        className="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => removeExperienceRow(idx)}
+                      aria-label={`Remove Experience #${idx + 1}`}
+                      className="px-3 py-1.5 rounded-lg border border-border bg-background text-xs font-medium text-foreground hover:bg-muted"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Multi-item Education Preservation & Editor */}
+            <div className="space-y-3 pt-2 border-t border-border">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-foreground">
+                  Education ({education.length})
+                </h3>
+                <button
+                  type="button"
+                  onClick={addEducationRow}
+                  disabled={
+                    education.length >=
+                    CANDIDATE_PROFILE_LIMITS.educationMaxItems
+                  }
+                  className="text-xs font-medium px-2.5 py-1 rounded border border-border bg-background text-foreground hover:bg-muted disabled:opacity-50"
+                >
+                  + Add Education
+                </button>
+              </div>
+              {education.map((edu, idx) => (
+                <div
+                  key={idx}
+                  className="grid grid-cols-1 sm:grid-cols-12 gap-3 rounded-lg border border-border/70 bg-muted/20 p-3"
+                >
+                  <div className="sm:col-span-5">
+                    <label
+                      htmlFor={`profile-edu-degree-${idx}`}
+                      className="block text-xs font-medium text-foreground mb-1"
+                    >
+                      Education #{idx + 1} Degree
+                    </label>
+                    <input
+                      id={`profile-edu-degree-${idx}`}
+                      type="text"
+                      value={edu.degree}
+                      onChange={(e) =>
+                        updateEducationRow(idx, { degree: e.target.value })
+                      }
+                      placeholder="e.g. B.Sc. Computer Science"
+                      className="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                    />
+                  </div>
+                  <div className="sm:col-span-4">
+                    <label
+                      htmlFor={`profile-edu-institution-${idx}`}
+                      className="block text-xs font-medium text-foreground mb-1"
+                    >
+                      Education #{idx + 1} Institution
+                    </label>
+                    <input
+                      id={`profile-edu-institution-${idx}`}
+                      type="text"
+                      value={edu.institution}
+                      onChange={(e) =>
+                        updateEducationRow(idx, { institution: e.target.value })
+                      }
+                      placeholder="e.g. METU"
+                      className="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label
+                      htmlFor={`profile-edu-year-${idx}`}
+                      className="block text-xs font-medium text-foreground mb-1"
+                    >
+                      Education #{idx + 1} Year
+                    </label>
+                    <input
+                      id={`profile-edu-year-${idx}`}
+                      type="text"
+                      value={edu.year}
+                      onChange={(e) =>
+                        updateEducationRow(idx, { year: e.target.value })
+                      }
+                      placeholder="2022"
+                      className="w-full rounded-lg border border-input bg-background px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                    />
+                  </div>
+                  <div className="sm:col-span-1 flex items-end">
+                    <button
+                      type="button"
+                      onClick={() => removeEducationRow(idx)}
+                      aria-label={`Remove Education #${idx + 1}`}
+                      className="w-full px-2 py-1.5 rounded-lg border border-border bg-background text-xs font-medium text-foreground hover:bg-muted"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">

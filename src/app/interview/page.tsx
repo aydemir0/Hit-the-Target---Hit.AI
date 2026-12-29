@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import Link from 'next/link';
 import {
   evaluateInterviewAnswerAction,
   startInterviewSessionAction,
@@ -14,13 +15,15 @@ import type {
   InterviewAnswerEvaluation,
   InterviewQuestionItem,
 } from '@/lib/features/career-features';
-import { useWorkspaceStore } from '@/lib/storage/use-workspace-store';
+import {
+  DEMO_FIXTURE_PROFILE,
+  useWorkspaceStore,
+} from '@/lib/storage/use-workspace-store';
 
 export default function InterviewPage() {
   const {
     account,
     customProfile,
-    activeProfile,
     interviewHistory,
     recordInterviewSession,
   } = useWorkspaceStore();
@@ -72,14 +75,14 @@ export default function InterviewPage() {
       return;
     }
 
-    const payload = {
+    const validationPayload = {
       targetRole: targetRole.trim(),
       jobDescription: jobDescription.trim(),
       count: questionCount,
-      candidate: activeProfile,
+      candidate: customProfile ?? {},
       allowAiProcessing: account.allowAiProcessing,
     };
-    const validation = interviewStartSchema.safeParse(payload);
+    const validation = interviewStartSchema.safeParse(validationPayload);
     if (!validation.success) {
       setError(
         formatCareerActionValidationError('interview-start', validation.error)
@@ -87,9 +90,19 @@ export default function InterviewPage() {
       return;
     }
 
+    if (!customProfile) {
+      setError(
+        'No personal candidate profile saved yet. Please set up your profile on /profile first, or use the separate "Try Sample Interview (Demo Candidate)" button.'
+      );
+      return;
+    }
+
     setIsStarting(true);
     try {
-      const res = await startInterviewSessionAction(payload);
+      const res = await startInterviewSessionAction({
+        ...validationPayload,
+        candidate: customProfile,
+      });
       setQuestions(res.questions);
       setActiveIndex(0);
       setAnswers({});
@@ -100,6 +113,41 @@ export default function InterviewPage() {
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Failed to start interview session.'
+      );
+    } finally {
+      setIsStarting(false);
+    }
+  };
+
+  const handleStartSampleSession = async () => {
+    setError(null);
+    const sampleRole =
+      targetRole.trim() ||
+      DEMO_FIXTURE_PROFILE.targetRole ||
+      'Junior Full-Stack Software Engineer';
+
+    setIsStarting(true);
+    try {
+      const res = await startInterviewSessionAction({
+        targetRole: sampleRole,
+        jobDescription: jobDescription.trim(),
+        count: questionCount,
+        candidate: DEMO_FIXTURE_PROFILE,
+        allowAiProcessing: false,
+      });
+      if (!targetRole.trim()) {
+        setTargetRole(sampleRole);
+      }
+      setQuestions(res.questions);
+      setActiveIndex(0);
+      setAnswers({});
+      setEvaluations({});
+      setSessionModeLabel('Sample Session — Demo Candidate (Fixture)');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to start sample interview session.'
       );
     } finally {
       setIsStarting(false);
@@ -177,6 +225,39 @@ export default function InterviewPage() {
           Practice role-specific technical and behavioral questions, receive 4-axis rubric evaluations, and drill targeted follow-up prompts.
         </p>
       </div>
+
+      {!customProfile && (
+        <section
+          data-testid="profile-required-banner"
+          aria-label="Candidate profile required"
+          className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div className="space-y-1">
+            <h2 className="text-sm font-semibold text-foreground">
+              Personal Candidate Profile Required
+            </h2>
+            <p className="text-xs sm:text-sm text-muted-foreground">
+              Save your verified CV or profile before generating personalized interview questions, or preview a sample session below.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2 shrink-0">
+            <Link
+              href="/profile"
+              className="inline-flex items-center justify-center px-3.5 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95"
+            >
+              Set Up Profile (/profile)
+            </Link>
+            <button
+              type="button"
+              disabled={isStarting}
+              onClick={handleStartSampleSession}
+              className="px-3.5 py-2 rounded-lg border border-border bg-card text-foreground text-xs font-semibold hover:bg-muted disabled:opacity-50"
+            >
+              Try Sample Interview (Demo Candidate)
+            </button>
+          </div>
+        </section>
+      )}
 
       {error && (
         <div

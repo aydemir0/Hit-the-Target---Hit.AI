@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import Link from 'next/link';
 import { analyzeLinkedInAction } from '@/app/actions/career-actions';
 import {
   CAREER_ACTION_LIMITS,
@@ -10,7 +11,10 @@ import {
 } from '@/lib/ai/career-action-schemas';
 import type { CandidateProfileInput } from '@/lib/ai/decision-engine';
 import type { LinkedInOptimizationResult } from '@/lib/features/career-features';
-import { useWorkspaceStore } from '@/lib/storage/use-workspace-store';
+import {
+  DEMO_FIXTURE_PROFILE,
+  useWorkspaceStore,
+} from '@/lib/storage/use-workspace-store';
 
 interface LinkedInFormValues {
   targetRole: string;
@@ -79,8 +83,7 @@ function buildLinkedInPrefill(prof: CandidateProfileInput | null): {
 }
 
 export default function LinkedInPage() {
-  const { account, customProfile, activeProfile, recordSavedAnalysis } =
-    useWorkspaceStore();
+  const { account, customProfile, recordSavedAnalysis } = useWorkspaceStore();
 
   const currentProfileKey = JSON.stringify(customProfile ?? null);
   const prefill = buildLinkedInPrefill(customProfile);
@@ -120,6 +123,7 @@ export default function LinkedInPage() {
   };
 
   const [result, setResult] = useState<LinkedInOptimizationResult | null>(null);
+  const [isSampleOutput, setIsSampleOutput] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
@@ -128,26 +132,37 @@ export default function LinkedInPage() {
     e.preventDefault();
     setError(null);
 
-    const payload = {
+    const validationPayload = {
       targetRole,
       headline,
       summary,
       experienceText,
       skillsText,
       projectsText,
-      candidate: activeProfile,
+      candidate: customProfile ?? undefined,
       allowAiProcessing: account.allowAiProcessing,
     };
-    const validation = linkedInInputSchema.safeParse(payload);
+    const validation = linkedInInputSchema.safeParse(validationPayload);
     if (!validation.success) {
       setError(formatCareerActionValidationError('linkedin', validation.error));
       return;
     }
 
+    if (!customProfile) {
+      setError(
+        'No personal candidate profile saved yet. Please set up your profile on /profile first, or use the separate "Run Sample LinkedIn Audit (Demo Candidate)" button.'
+      );
+      return;
+    }
+
     setIsLoading(true);
     try {
-      const res = await analyzeLinkedInAction(payload);
+      const res = await analyzeLinkedInAction({
+        ...validationPayload,
+        candidate: customProfile,
+      });
       setResult(res);
+      setIsSampleOutput(false);
       recordSavedAnalysis({
         analysisType: 'linkedin',
         title: `LinkedIn Audit — ${targetRole}`,
@@ -158,6 +173,37 @@ export default function LinkedInPage() {
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Failed to analyze LinkedIn content.'
+      );
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleAnalyzeSample = async () => {
+    setError(null);
+    const samplePrefill = buildLinkedInPrefill(DEMO_FIXTURE_PROFILE).values;
+    setIsLoading(true);
+    try {
+      const res = await analyzeLinkedInAction({
+        targetRole:
+          targetRole.trim() ||
+          samplePrefill.targetRole ||
+          'Junior Full-Stack Software Engineer',
+        headline: headline.trim() || samplePrefill.headline,
+        summary: summary.trim() || samplePrefill.summary,
+        experienceText: experienceText.trim() || samplePrefill.experienceText,
+        skillsText: skillsText.trim() || samplePrefill.skillsText,
+        projectsText: projectsText.trim() || samplePrefill.projectsText,
+        candidate: DEMO_FIXTURE_PROFILE,
+        allowAiProcessing: false,
+      });
+      setResult(res);
+      setIsSampleOutput(true);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to generate sample LinkedIn audit.'
       );
     } finally {
       setIsLoading(false);
@@ -180,6 +226,39 @@ export default function LinkedInPage() {
           Paste your own LinkedIn sections for factual, recruiter-scannable rewrites. HIT.AI never scrapes LinkedIn URLs or invents employment claims.
         </p>
       </div>
+
+      {!customProfile && (
+        <section
+          data-testid="profile-required-banner"
+          aria-label="Candidate profile required"
+          className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div className="space-y-1">
+            <h2 className="text-sm font-semibold text-foreground">
+              Personal Candidate Profile Required
+            </h2>
+            <p className="text-xs sm:text-sm text-muted-foreground">
+              Save your verified CV or profile before running a personalized LinkedIn audit, or preview a labeled sample below.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2 shrink-0">
+            <Link
+              href="/profile"
+              className="inline-flex items-center justify-center px-3.5 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95"
+            >
+              Set Up Profile (/profile)
+            </Link>
+            <button
+              type="button"
+              disabled={isLoading}
+              onClick={handleAnalyzeSample}
+              className="px-3.5 py-2 rounded-lg border border-border bg-card text-foreground text-xs font-semibold hover:bg-muted disabled:opacity-50"
+            >
+              Run Sample LinkedIn Audit (Demo Candidate)
+            </button>
+          </div>
+        </section>
+      )}
 
       {prefill.warnings.length > 0 && (
         <div
@@ -334,9 +413,11 @@ export default function LinkedInPage() {
             </h2>
             {result && (
               <span className="text-xs text-muted-foreground">
-                {result.isDemo
-                  ? 'Deterministic Audit Engine (Demo Mode)'
-                  : `Live AI (${result.provider})`}
+                {isSampleOutput
+                  ? 'Sample Output — Demo Candidate (Fixture)'
+                  : result.isDemo
+                    ? 'Deterministic Audit Engine (Demo Mode)'
+                    : `Live AI (${result.provider})`}
               </span>
             )}
           </div>
