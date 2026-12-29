@@ -4,7 +4,10 @@ import type {
   CandidateProfileInput,
   CandidateResumeChunk,
 } from '@/lib/ai/decision-engine';
-import { evaluateJobMatchDeterministically } from '@/lib/ai/decision-engine';
+import {
+  evaluateJobMatchDeterministically,
+  scrubProhibitedClaims,
+} from '@/lib/ai/decision-engine';
 import { executeStructuredAI } from '@/lib/ai/provider-gateway';
 import { extractMatchingTechnologies } from '@/lib/ai/tools/inspect-job-posting';
 import { frameUntrustedInput } from '@/lib/security/redaction';
@@ -59,16 +62,29 @@ export async function generateTailoredCoverLetter(params: {
   const candidateCorpus = [
     ...(candidate.skills || []),
     candidate.summary || '',
-    ...(candidate.projects || []).map((p) => `${p.name || ''} ${p.evidence || ''}`),
+    ...(candidate.projects || []).map(
+      (p) =>
+        `${p.name || ''} ${p.evidence || ''} ${p.description || ''} ${(p.technologies || []).join(' ')}`
+    ),
     ...(candidate.experiences || []).map(
       (e) => `${e.role || ''} ${e.company || ''} ${e.description || ''}`
     ),
+    ...(candidate.education || []).map(
+      (ed) => `${ed.institution || ''} ${ed.degree || ''}`
+    ),
+    ...(candidate.resumeChunks || []).map((c) => c.content),
     ...ragChunks.map((c) => c.content),
   ].join(' ');
+  const excludedSet = new Set(
+    (candidate.excludedSkills || []).map((s) => s.trim().toLowerCase())
+  );
   const candidateTechSet = new Set(
-    extractMatchingTechnologies(candidateCorpus, { includeExtended: true }).map((t) =>
-      t.toLowerCase()
-    )
+    [
+      ...extractMatchingTechnologies(candidateCorpus, { includeExtended: true }),
+      ...(candidate.skills || []),
+    ]
+      .map((t) => t.trim().toLowerCase())
+      .filter((t) => t.length > 0 && !excludedSet.has(t))
   );
 
   const verifiedOverlap = jobTechs.filter((t) =>
@@ -169,13 +185,37 @@ STRICT FACTUALITY RULES:
     fallbackFactory: buildDeterministicLetter,
   });
 
-  // Safety scrub: ensure unverified job skills remain accurately reported
+  const coverLetterOutputText = [
+    response.data.coverLetter,
+    ...response.data.groundedEvidenceUsed,
+  ].join('\n');
+  const mentionedTechs = extractMatchingTechnologies(coverLetterOutputText, {
+    includeExtended: true,
+  });
+  const hasUnverifiedTech = mentionedTechs.some(
+    (tech) => !candidateTechSet.has(tech.toLowerCase())
+  );
+
+  if (!response.isDemo && hasUnverifiedTech) {
+    const fallback = buildDeterministicLetter();
+    return {
+      coverLetter: scrubProhibitedClaims(fallback.coverLetter),
+      groundedEvidenceUsed: fallback.groundedEvidenceUsed.map(
+        scrubProhibitedClaims
+      ),
+      unverifiedJobSkillsOmitted,
+      isDemo: true,
+      provider: 'demo',
+    };
+  }
+
   return {
-    coverLetter: response.data.coverLetter,
-    groundedEvidenceUsed:
+    coverLetter: scrubProhibitedClaims(response.data.coverLetter),
+    groundedEvidenceUsed: (
       response.data.groundedEvidenceUsed.length > 0
         ? response.data.groundedEvidenceUsed
-        : buildDeterministicLetter().groundedEvidenceUsed,
+        : buildDeterministicLetter().groundedEvidenceUsed
+    ).map(scrubProhibitedClaims),
     unverifiedJobSkillsOmitted,
     isDemo: response.isDemo,
     provider: response.provider,
@@ -318,7 +358,12 @@ ${frameUntrustedInput('candidate_context', JSON.stringify(params.candidate, null
   });
 
   return {
-    questions: res.data.questions.slice(0, count),
+    questions: res.data.questions.slice(0, count).map((q) => ({
+      ...q,
+      focusArea: scrubProhibitedClaims(q.focusArea),
+      question: scrubProhibitedClaims(q.question),
+      rubricChecklist: q.rubricChecklist.map(scrubProhibitedClaims),
+    })),
     isDemo: res.isDemo,
     provider: res.provider,
   };
@@ -450,6 +495,11 @@ Be constructive, specific, and honest about weaknesses. Never claim hiring proba
 
   return {
     ...res.data,
+    strengths: res.data.strengths.map(scrubProhibitedClaims),
+    weaknessesAndImprovements: res.data.weaknessesAndImprovements.map(
+      scrubProhibitedClaims
+    ),
+    followUpQuestion: scrubProhibitedClaims(res.data.followUpQuestion),
     isDemo: res.isDemo,
     provider: res.provider,
   };
@@ -478,6 +528,29 @@ export interface LinkedInOptimizationResult
   provider: string;
 }
 
+function scrubLinkedInOptimizationData(
+  data: z.infer<typeof linkedInOptimizationSchema>
+): z.infer<typeof linkedInOptimizationSchema> {
+  return {
+    suggestedHeadline: scrubProhibitedClaims(data.suggestedHeadline),
+    suggestedSummary: scrubProhibitedClaims(data.suggestedSummary),
+    sectionFeedback: {
+      headline: scrubProhibitedClaims(data.sectionFeedback.headline),
+      summary: scrubProhibitedClaims(data.sectionFeedback.summary),
+      experience: scrubProhibitedClaims(data.sectionFeedback.experience),
+      skillsAndProjects: scrubProhibitedClaims(
+        data.sectionFeedback.skillsAndProjects
+      ),
+    },
+    verifiedKeywordsToHighlight: data.verifiedKeywordsToHighlight.map(
+      scrubProhibitedClaims
+    ),
+    actionableImprovements: data.actionableImprovements.map(
+      scrubProhibitedClaims
+    ),
+  };
+}
+
 export async function optimizeLinkedInProfileContent(params: {
   targetRole: string;
   headline: string;
@@ -488,18 +561,46 @@ export async function optimizeLinkedInProfileContent(params: {
   candidate?: CandidateProfileInput;
   allowAiProcessing?: boolean;
 }): Promise<LinkedInOptimizationResult> {
+  const candidateCorpus = params.candidate
+    ? [
+        ...(params.candidate.skills || []),
+        params.candidate.summary || '',
+        ...(params.candidate.projects || []).map(
+          (p) =>
+            `${p.name || ''} ${p.evidence || ''} ${p.description || ''} ${(p.technologies || []).join(' ')}`
+        ),
+        ...(params.candidate.experiences || []).map(
+          (e) => `${e.role || ''} ${e.company || ''} ${e.description || ''}`
+        ),
+        ...(params.candidate.education || []).map(
+          (ed) => `${ed.institution || ''} ${ed.degree || ''}`
+        ),
+        ...(params.candidate.resumeChunks || []).map((c) => c.content),
+      ].join('\n')
+    : '';
+
   const combinedProvidedText = [
     params.headline,
     params.summary,
     params.experienceText,
     params.skillsText,
     params.projectsText,
-    ...(params.candidate?.skills || []),
+    candidateCorpus,
   ].join('\n');
+
+  const excludedSet = new Set(
+    (params.candidate?.excludedSkills || []).map((s) => s.trim().toLowerCase())
+  );
 
   const verifiedSkills = extractMatchingTechnologies(combinedProvidedText, {
     includeExtended: true,
-  });
+  }).filter((t) => !excludedSet.has(t.toLowerCase()));
+
+  const allowedTechSet = new Set(
+    [...verifiedSkills, ...(params.candidate?.skills || [])]
+      .map((t) => t.trim().toLowerCase())
+      .filter((t) => t.length > 0 && !excludedSet.has(t))
+  );
 
   const roleLabel =
     params.targetRole.trim() ||
@@ -570,8 +671,34 @@ ${frameUntrustedInput('linkedin_projects', params.projectsText)}
     fallbackFactory: buildDeterministicAudit,
   });
 
+  const linkedInOutputText = [
+    res.data.suggestedHeadline,
+    res.data.suggestedSummary,
+    res.data.sectionFeedback.headline,
+    res.data.sectionFeedback.summary,
+    res.data.sectionFeedback.experience,
+    res.data.sectionFeedback.skillsAndProjects,
+    ...res.data.verifiedKeywordsToHighlight,
+    ...res.data.actionableImprovements,
+  ].join('\n');
+
+  const mentionedTechs = extractMatchingTechnologies(linkedInOutputText, {
+    includeExtended: true,
+  });
+  const hasUnverifiedTech = mentionedTechs.some(
+    (tech) => !allowedTechSet.has(tech.toLowerCase())
+  );
+
+  if (!res.isDemo && hasUnverifiedTech) {
+    return {
+      ...scrubLinkedInOptimizationData(buildDeterministicAudit()),
+      isDemo: true,
+      provider: 'demo',
+    };
+  }
+
   return {
-    ...res.data,
+    ...scrubLinkedInOptimizationData(res.data),
     isDemo: res.isDemo,
     provider: res.provider,
   };
