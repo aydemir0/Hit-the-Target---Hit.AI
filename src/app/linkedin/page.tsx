@@ -2,6 +2,12 @@
 
 import React, { useState } from 'react';
 import { analyzeLinkedInAction } from '@/app/actions/career-actions';
+import {
+  CAREER_ACTION_LIMITS,
+  fitTextToLimitPreservingLines,
+  formatCareerActionValidationError,
+  linkedInInputSchema,
+} from '@/lib/ai/career-action-schemas';
 import type { CandidateProfileInput } from '@/lib/ai/decision-engine';
 import type { LinkedInOptimizationResult } from '@/lib/features/career-features';
 import { useWorkspaceStore } from '@/lib/storage/use-workspace-store';
@@ -15,29 +21,60 @@ interface LinkedInFormValues {
   projectsText: string;
 }
 
-function buildLinkedInFormValues(
-  prof: CandidateProfileInput | null
-): LinkedInFormValues {
+function buildLinkedInPrefill(prof: CandidateProfileInput | null): {
+  values: LinkedInFormValues;
+  warnings: string[];
+} {
   if (!prof) {
     return {
-      targetRole: '',
-      headline: '',
-      summary: '',
-      experienceText: '',
-      skillsText: '',
-      projectsText: '',
+      values: {
+        targetRole: '',
+        headline: '',
+        summary: '',
+        experienceText: '',
+        skillsText: '',
+        projectsText: '',
+      },
+      warnings: [],
     };
   }
+
+  const warnings: string[] = [];
+  const rawSkillsText = (prof.skills || []).join(', ');
+  const skillsText = fitTextToLimitPreservingLines(
+    rawSkillsText,
+    CAREER_ACTION_LIMITS.linkedInSkills
+  );
+  if (rawSkillsText.length > CAREER_ACTION_LIMITS.linkedInSkills) {
+    warnings.push(
+      `Auto-filled skills text was shortened from ${rawSkillsText.length.toLocaleString('en-US')} to ${skillsText.length.toLocaleString('en-US')} characters to fit the ${CAREER_ACTION_LIMITS.linkedInSkills.toLocaleString('en-US')}-character LinkedIn analyzer limit. Your saved profile was not modified.`
+    );
+  }
+
+  const rawProjectsText =
+    prof.projects
+      ?.map((p) => `${p.name || 'Project'}: ${p.evidence || ''}`)
+      .join('\n') || '';
+  const projectsText = fitTextToLimitPreservingLines(
+    rawProjectsText,
+    CAREER_ACTION_LIMITS.linkedInProjects
+  );
+  if (rawProjectsText.length > CAREER_ACTION_LIMITS.linkedInProjects) {
+    warnings.push(
+      `Auto-filled projects text was shortened from ${rawProjectsText.length.toLocaleString('en-US')} to ${projectsText.length.toLocaleString('en-US')} characters to fit the ${CAREER_ACTION_LIMITS.linkedInProjects.toLocaleString('en-US')}-character LinkedIn analyzer limit. Your saved profile was not modified.`
+    );
+  }
+
   return {
-    targetRole: prof.targetRole || '',
-    headline: '',
-    summary: prof.summary || '',
-    experienceText: '',
-    skillsText: (prof.skills || []).join(', '),
-    projectsText:
-      prof.projects
-        ?.map((p) => `${p.name || 'Project'}: ${p.evidence || ''}`)
-        .join('\n') || '',
+    values: {
+      targetRole: prof.targetRole || '',
+      headline: '',
+      summary: prof.summary || '',
+      experienceText: '',
+      skillsText,
+      projectsText,
+    },
+    warnings,
   };
 }
 
@@ -46,6 +83,7 @@ export default function LinkedInPage() {
     useWorkspaceStore();
 
   const currentProfileKey = JSON.stringify(customProfile ?? null);
+  const prefill = buildLinkedInPrefill(customProfile);
   const [draft, setDraft] = useState<{
     accountId: string;
     profileKey: string;
@@ -58,7 +96,7 @@ export default function LinkedInPage() {
     draft.accountId === account.userId &&
     (draft.dirty || draft.profileKey === currentProfileKey)
       ? draft.values
-      : buildLinkedInFormValues(customProfile);
+      : prefill.values;
 
   const {
     targetRole,
@@ -89,18 +127,26 @@ export default function LinkedInPage() {
   const handleAnalyze = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    const payload = {
+      targetRole,
+      headline,
+      summary,
+      experienceText,
+      skillsText,
+      projectsText,
+      candidate: activeProfile,
+      allowAiProcessing: account.allowAiProcessing,
+    };
+    const validation = linkedInInputSchema.safeParse(payload);
+    if (!validation.success) {
+      setError(formatCareerActionValidationError('linkedin', validation.error));
+      return;
+    }
+
     setIsLoading(true);
     try {
-      const res = await analyzeLinkedInAction({
-        targetRole,
-        headline,
-        summary,
-        experienceText,
-        skillsText,
-        projectsText,
-        candidate: activeProfile,
-        allowAiProcessing: account.allowAiProcessing,
-      });
+      const res = await analyzeLinkedInAction(payload);
       setResult(res);
       recordSavedAnalysis({
         analysisType: 'linkedin',
@@ -134,6 +180,22 @@ export default function LinkedInPage() {
           Paste your own LinkedIn sections for factual, recruiter-scannable rewrites. HIT.AI never scrapes LinkedIn URLs or invents employment claims.
         </p>
       </div>
+
+      {prefill.warnings.length > 0 && (
+        <div
+          data-testid="linkedin-prefill-truncation-notice"
+          className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-foreground space-y-1"
+        >
+          <p className="font-semibold">
+            Auto-filled LinkedIn fields were shortened to fit analyzer limits (your saved profile is unchanged):
+          </p>
+          <ul className="list-disc pl-5 space-y-0.5">
+            {prefill.warnings.map((w, idx) => (
+              <li key={idx}>{w}</li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
         <form
@@ -224,12 +286,24 @@ export default function LinkedInPage() {
               id="li-skills"
               rows={3}
               value={`${skillsText}${projectsText ? `\n${projectsText}` : ''}`}
-              onChange={(e) =>
-                updateFields({
-                  skillsText: e.target.value,
-                  projectsText: '',
-                })
-              }
+              onChange={(e) => {
+                const val = e.target.value;
+                const firstNewline = val.indexOf('\n');
+                if (
+                  firstNewline !== -1 &&
+                  firstNewline <= CAREER_ACTION_LIMITS.linkedInSkills
+                ) {
+                  updateFields({
+                    skillsText: val.slice(0, firstNewline),
+                    projectsText: val.slice(firstNewline + 1),
+                  });
+                } else {
+                  updateFields({
+                    skillsText: val,
+                    projectsText: '',
+                  });
+                }
+              }}
               placeholder="List your skills and featured portfolio projects..."
               className="w-full px-3 py-2 rounded-lg border border-input bg-background text-sm text-foreground"
             />

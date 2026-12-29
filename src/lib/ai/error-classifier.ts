@@ -22,6 +22,14 @@ export function classifyAIError(
   error: unknown,
   context?: { callerAborted?: boolean; timedOut?: boolean }
 ): ClassifiedAIError {
+  const statusCode =
+    typeof error === 'object' &&
+    error !== null &&
+    'statusCode' in error &&
+    typeof (error as { statusCode?: unknown }).statusCode === 'number'
+      ? (error as { statusCode: number }).statusCode
+      : undefined;
+
   const rawMessage =
     error instanceof Error
       ? `${error.name}: ${error.message}`
@@ -40,6 +48,7 @@ export function classifyAIError(
 
   if (
     context?.timedOut ||
+    statusCode === 408 ||
     lower.includes('timed out') ||
     lower.includes('etimedout') ||
     lower.includes('timeout')
@@ -54,6 +63,7 @@ export function classifyAIError(
   }
 
   if (
+    statusCode === 429 ||
     lower.includes('429') ||
     lower.includes('too many requests') ||
     lower.includes('rate limit') ||
@@ -69,6 +79,8 @@ export function classifyAIError(
   }
 
   if (
+    statusCode === 401 ||
+    statusCode === 403 ||
     lower.includes('401') ||
     lower.includes('403') ||
     lower.includes('invalid api key') ||
@@ -85,6 +97,8 @@ export function classifyAIError(
   }
 
   if (
+    statusCode === 404 ||
+    (statusCode !== undefined && statusCode >= 500) ||
     lower.includes('500') ||
     lower.includes('502') ||
     lower.includes('503') ||
@@ -98,7 +112,7 @@ export function classifyAIError(
   ) {
     return {
       category: 'PROVIDER_UNAVAILABLE',
-      retryable: true,
+      retryable: statusCode !== 404,
       failoverEligible: true,
       httpStatus: 503,
       safeMessage: 'The AI provider is temporarily unavailable.',

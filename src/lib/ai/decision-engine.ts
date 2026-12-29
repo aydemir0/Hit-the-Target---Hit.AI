@@ -9,6 +9,7 @@ import {
   classifyTechnologiesByImportance,
   detectSeniorityLevel,
   detectWorkModeConstraint,
+  extractMatchingTechnologies,
   extractMinYearsExperience,
   sanitizeAndDetectInjection,
 } from './tools/inspect-job-posting';
@@ -238,8 +239,22 @@ function findTechEvidenceInCandidate(
 
 export function scrubProhibitedClaims(text: string): string {
   return text
-    .replace(/\b\d{1,3}(?:\.\d+)?\s*%\s*(?:ats\s*)?(?:match|fit|compatible|compatibility|score|uyum|uyumlu)\b/gi, 'qualitative evidence alignment')
-    .replace(/\b\d{1,3}(?:\.\d+)?\s*%\s*(?:chance|probability|likelihood)\s+of\s+(?:interview|hiring|getting\s+hired|being\s+hired)\b/gi, 'uncertain outcome')
+    .replace(
+      /\b\d{1,3}(?:\.\d+)?\s*%\s*(?:ats(?:\s+[\w-]+)?|(?:role\s+|job\s+)?(?:match|fit|compatible|compatibility|score|alignment|uyum|uyumlu))\b/gi,
+      'qualitative evidence alignment'
+    )
+    .replace(
+      /\bats\s+(?:match|score|fit|compatibility|rating|uyum)\s*(?:of|:|is|=)?\s*\d{1,3}(?:\.\d+)?\s*%/gi,
+      'qualitative evidence alignment'
+    )
+    .replace(
+      /\b\d{1,3}(?:\.\d+)?\s*%\s*(?:(?:chance|probability|likelihood|odds)\s+(?:of\s+)?(?:an?\s+)?(?:interview|hiring|offer|getting\s+hired|being\s+hired|selection)|(?:interview|hiring|offer|placement)\s+(?:chance|probability|likelihood|odds|rate))\b/gi,
+      'uncertain outcome'
+    )
+    .replace(
+      /\b(?:interview|hiring|offer)\s+(?:chance|probability|likelihood|odds)\s*(?:of|:|is|=)?\s*\d{1,3}(?:\.\d+)?\s*%/gi,
+      'uncertain outcome'
+    )
     .trim();
 }
 
@@ -571,19 +586,34 @@ export function evaluateJobMatchDeterministically(params: {
     nextActions.push('Review the unknown requirements and confirm whether this role fits your current stack.');
   }
 
-  const gapsOrUnknowns = [...explicitMismatches, ...unknownRequirements];
+  const scrubbedConfirmedMatches = confirmedMatches.map(scrubProhibitedClaims);
+  const scrubbedSupportingEvidence = supportingEvidence.map(scrubProhibitedClaims);
+  const scrubbedExplicitMismatches = explicitMismatches.map(scrubProhibitedClaims);
+  const scrubbedUnknownRequirements = unknownRequirements.map(scrubProhibitedClaims);
+  const scrubbedClarificationRequests = clarificationRequests
+    .slice(0, 5)
+    .map(scrubProhibitedClaims);
+  const scrubbedNextActions = nextActions.slice(0, 3).map(scrubProhibitedClaims);
+  const scrubbedEvaluations = evaluations.map((ev) => ({
+    ...ev,
+    evidence: scrubProhibitedClaims(ev.evidence),
+  }));
+  const gapsOrUnknowns = [
+    ...scrubbedExplicitMismatches,
+    ...scrubbedUnknownRequirements,
+  ];
 
   const parsedResult = prioritizationResultSchema.parse({
     recommendation,
     reason: scrubProhibitedClaims(reason),
-    confirmedMatches,
-    supportingEvidence,
-    explicitMismatches,
-    unknownRequirements,
-    clarificationRequests: clarificationRequests.slice(0, 5),
+    confirmedMatches: scrubbedConfirmedMatches,
+    supportingEvidence: scrubbedSupportingEvidence,
+    explicitMismatches: scrubbedExplicitMismatches,
+    unknownRequirements: scrubbedUnknownRequirements,
+    clarificationRequests: scrubbedClarificationRequests,
     gapsOrUnknowns,
-    nextActions: nextActions.slice(0, 3),
-    requirementEvaluations: evaluations,
+    nextActions: scrubbedNextActions,
+    requirementEvaluations: scrubbedEvaluations,
     decisionSource: executionMode,
     isDemo: executionMode === 'demo-deterministic',
   });
@@ -598,14 +628,49 @@ export function evaluateJobMatchDeterministically(params: {
   };
 }
 
+function claimsUnverifiedCandidateTech(
+  text: string,
+  candidateTechSet: ReadonlySet<string>
+): boolean {
+  const sentences = text
+    .split(/[.!?\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const uncertaintyOrGapRx =
+    /\b(?:unverified|unknown|missing|lack|lacks|lacking|clarify|confirm|whether|if\s+you|update\s+your|add\s+to|add\s+.*details|learn|study|target|require|requires|required|needed|gap|gaps|not\s+mentioned|not\s+listed|omit|omitted|without|no|remain|remains)\b/i;
+  const positiveTenureOrClaimRx =
+    /\b(?:\d{1,2}\+?\s*(?:years?|yrs?|yıl|yıllık)|(?:highlight|emphasize|showcase|leverage)\s+(?:your|confirmed|verified)|(?:experienced|proficient|skilled|expertise|worked)\s+(?:in|with|at))\b/i;
+
+  for (const sentence of sentences) {
+    const mentioned = extractMatchingTechnologies(sentence, {
+      includeExtended: true,
+    });
+    const unverified = mentioned.filter(
+      (tech) => !candidateTechSet.has(tech.toLowerCase())
+    );
+    if (unverified.length === 0) continue;
+
+    if (
+      positiveTenureOrClaimRx.test(sentence) ||
+      !uncertaintyOrGapRx.test(sentence)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 /**
  * Reconciles LLM structured output with deterministic policy invariants so the LLM
- * can enrich explanations without ever violating P0 safety & fairness guarantees:
+ * can only write grounded explanations and suggestions without violating P0 guarantees:
  * 1. Missing candidate evidence cannot cause a false Skip (must have verified contradiction).
  * 2. Verified mandatory contradiction (e.g., Junior vs 6+ yr Senior) must remain Skip.
- * 3. Prompt-injection or requirement-free inputs cannot be coerced into Apply.
- * 4. Hallucinated skills not grounded in candidate corpus are filtered out of confirmedMatches.
- * 5. Fabricated ATS percentages / hiring probabilities are scrubbed.
+ * 3. Apply is permitted ONLY when ALL mandatory requirements are MATCHED.
+ * 4. Structured evidence lists (confirmedMatches, supportingEvidence, explicitMismatches,
+ *    unknownRequirements, gapsOrUnknowns) come strictly from the deterministic rule engine.
+ * 5. Fabricated ATS percentages / hiring probabilities and unverified tech claims are scrubbed.
  */
 export function reconcileAIWithPolicy(
   aiRaw: Partial<PrioritizationResult>,
@@ -619,18 +684,36 @@ export function reconcileAIWithPolicy(
     candidate.targetRole || '',
     candidate.summary || '',
     ...corpus.map((c) => c.text),
-  ]
-    .join(' ')
-    .toLowerCase();
+  ].join(' ');
 
-  const baselineEvals = baseline.requirementEvaluations ?? [];
+  const excludedSet = new Set(
+    (candidate.excludedSkills || []).map((s) => s.trim().toLowerCase())
+  );
+  const candidateTechSet = new Set(
+    [
+      ...extractMatchingTechnologies(fullCandidateText, {
+        includeExtended: true,
+      }),
+      ...(candidate.skills || []),
+    ]
+      .map((t) => t.trim().toLowerCase())
+      .filter((t) => t.length > 0 && !excludedSet.has(t))
+  );
+
+  const baselineEvals = (baseline.requirementEvaluations ?? []).map((ev) => ({
+    ...ev,
+    evidence: scrubProhibitedClaims(ev.evidence),
+  }));
   const hasMandatoryContradiction = baselineEvals.some(
     (r) => r.importance === 'mandatory' && r.state === 'CONTRADICTED'
   );
   const mandatoryReqs = baselineEvals.filter(
     (r) => r.importance === 'mandatory' && r.state !== 'NOT_APPLICABLE'
   );
-  const matchedMandatoryCount = mandatoryReqs.filter((r) => r.state === 'MATCHED').length;
+  const allMandatoryMatched =
+    mandatoryReqs.length > 0 &&
+    mandatoryReqs.every((r) => r.state === 'MATCHED') &&
+    !hasMandatoryContradiction;
 
   let finalRecommendation = aiRaw.recommendation || baseline.recommendation;
   let policyOverrodeRecommendation = false;
@@ -647,74 +730,65 @@ export function reconcileAIWithPolicy(
     policyOverrodeRecommendation = true;
   }
 
-  // Invariant 3: Never allow Apply when 0 mandatory requirements were matched!
-  if (
-    finalRecommendation === 'Apply' &&
-    matchedMandatoryCount === 0 &&
-    baseline.recommendation !== 'Apply'
-  ) {
+  // Invariant 3: Apply is allowed ONLY when ALL mandatory requirements are MATCHED!
+  if (finalRecommendation === 'Apply' && !allMandatoryMatched) {
     finalRecommendation = 'Maybe';
     policyOverrodeRecommendation = true;
   }
 
-  // Filter confirmedMatches against known taxonomy hallucinations
-  const rawMatches = Array.isArray(aiRaw.confirmedMatches)
-    ? aiRaw.confirmedMatches
-    : baseline.confirmedMatches;
+  // Structured evidence lists come strictly from the deterministic rule engine
+  const confirmedMatches = baseline.confirmedMatches.map(scrubProhibitedClaims);
+  const supportingEvidence = (baseline.supportingEvidence ?? []).map(
+    scrubProhibitedClaims
+  );
+  const explicitMismatches = (baseline.explicitMismatches ?? []).map(
+    scrubProhibitedClaims
+  );
+  const unknownRequirements = (baseline.unknownRequirements ?? []).map(
+    scrubProhibitedClaims
+  );
+  const gapsOrUnknowns = [...explicitMismatches, ...unknownRequirements];
 
-  const verifiedMatches = rawMatches.filter((item) => {
-    for (const tax of TECH_TAXONOMY) {
-      if (tax.patterns.some((rx) => rx.test(item))) {
-        return tax.patterns.some((rx) => rx.test(fullCandidateText));
-      }
-    }
-    return true;
-  });
+  const useBaselineReason =
+    policyOverrodeRecommendation ||
+    !aiRaw.reason?.trim() ||
+    claimsUnverifiedCandidateTech(aiRaw.reason, candidateTechSet);
+  const rawReason = scrubProhibitedClaims(
+    useBaselineReason ? baseline.reason : aiRaw.reason!
+  );
 
-  const mergedMatches =
-    verifiedMatches.length > 0 ? verifiedMatches : baseline.confirmedMatches;
+  const aiNextActionsValid =
+    !policyOverrodeRecommendation &&
+    Array.isArray(aiRaw.nextActions) &&
+    aiRaw.nextActions.length > 0 &&
+    !aiRaw.nextActions.some((action) =>
+      claimsUnverifiedCandidateTech(action, candidateTechSet)
+    );
+  const rawNextActions = (
+    aiNextActionsValid ? aiRaw.nextActions!.slice(0, 3) : baseline.nextActions
+  ).map(scrubProhibitedClaims);
 
-  const rawReason =
-    policyOverrodeRecommendation || !aiRaw.reason?.trim()
-      ? baseline.reason
-      : scrubProhibitedClaims(aiRaw.reason);
-
-  const rawNextActions =
-    Array.isArray(aiRaw.nextActions) && aiRaw.nextActions.length > 0
-      ? aiRaw.nextActions.slice(0, 3)
-      : baseline.nextActions;
-
-  const explicitMismatches =
-    Array.isArray(aiRaw.explicitMismatches) && aiRaw.explicitMismatches.length > 0
-      ? aiRaw.explicitMismatches
-      : (baseline.explicitMismatches ?? []);
-
-  const unknownRequirements =
-    Array.isArray(aiRaw.unknownRequirements) && aiRaw.unknownRequirements.length > 0
-      ? aiRaw.unknownRequirements
-      : (baseline.unknownRequirements ?? []);
-
-  const gapsOrUnknowns =
-    Array.isArray(aiRaw.gapsOrUnknowns) &&
-    aiRaw.gapsOrUnknowns.length > 0 &&
-    !policyOverrodeRecommendation
-      ? aiRaw.gapsOrUnknowns
-      : [...explicitMismatches, ...unknownRequirements];
+  const aiClarificationsValid =
+    !policyOverrodeRecommendation &&
+    Array.isArray(aiRaw.clarificationRequests) &&
+    aiRaw.clarificationRequests.length > 0 &&
+    !aiRaw.clarificationRequests.some((req) =>
+      claimsUnverifiedCandidateTech(req, candidateTechSet)
+    );
+  const clarificationRequests = (
+    aiClarificationsValid
+      ? aiRaw.clarificationRequests!.slice(0, 5)
+      : (baseline.clarificationRequests ?? [])
+  ).map(scrubProhibitedClaims);
 
   const parsed = prioritizationResultSchema.parse({
     recommendation: finalRecommendation,
     reason: rawReason,
-    confirmedMatches: mergedMatches,
-    supportingEvidence:
-      Array.isArray(aiRaw.supportingEvidence) && aiRaw.supportingEvidence.length > 0
-        ? aiRaw.supportingEvidence
-        : (baseline.supportingEvidence ?? []),
+    confirmedMatches,
+    supportingEvidence,
     explicitMismatches,
     unknownRequirements,
-    clarificationRequests:
-      Array.isArray(aiRaw.clarificationRequests) && aiRaw.clarificationRequests.length > 0
-        ? aiRaw.clarificationRequests
-        : (baseline.clarificationRequests ?? []),
+    clarificationRequests,
     gapsOrUnknowns,
     nextActions: rawNextActions,
     requirementEvaluations: baselineEvals,

@@ -22,6 +22,8 @@ const MAX_RECENT_EVENTS = 200;
 
 interface MetricsState {
   totalRequests: number;
+  successfulRequests: number;
+  failedRequests: number;
   liveRequests: number;
   demoRequests: number;
   failoverCount: number;
@@ -36,6 +38,8 @@ interface MetricsState {
 
 const createInitialState = (): MetricsState => ({
   totalRequests: 0,
+  successfulRequests: 0,
+  failedRequests: 0,
   liveRequests: 0,
   demoRequests: 0,
   failoverCount: 0,
@@ -56,6 +60,11 @@ export function createCorrelationId(): string {
 
 export function recordAIMetric(event: AIOperationTelemetryEvent): void {
   state.totalRequests += 1;
+  if (event.success) {
+    state.successfulRequests += 1;
+  } else {
+    state.failedRequests += 1;
+  }
   if (event.isDemo) {
     state.demoRequests += 1;
   } else {
@@ -135,6 +144,8 @@ export function getOperationalMetricsSnapshot() {
 
   return {
     totalRequests: state.totalRequests,
+    successfulRequests: state.successfulRequests,
+    failedRequests: state.failedRequests,
     liveRequests: state.liveRequests,
     demoRequests: state.demoRequests,
     failoverCount: state.failoverCount,

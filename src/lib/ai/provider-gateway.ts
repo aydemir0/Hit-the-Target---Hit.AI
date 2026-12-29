@@ -1,4 +1,13 @@
-import { generateObject, streamText, type ModelMessage, type ToolSet } from 'ai';
+import {
+  createUIMessageStreamResponse,
+  generateObject,
+  streamText,
+  toUIMessageStream,
+  type LanguageModelUsage,
+  type ModelMessage,
+  type ToolSet,
+  type UIMessageChunk,
+} from 'ai';
 import type { z } from 'zod';
 import {
   ConfiguredAIProvider,
@@ -9,7 +18,11 @@ import {
   estimateTokenUsageAndCost,
   getOrderedAIProviders,
 } from './model-config';
-import { classifyAIError, type ClassifiedAIError } from './error-classifier';
+import {
+  classifyAIError,
+  type AIErrorCategory,
+  type ClassifiedAIError,
+} from './error-classifier';
 import {
   createCorrelationId,
   logStructuredEvent,
@@ -330,9 +343,29 @@ export async function executeStructuredAI<TSchema extends z.ZodTypeAny>(
   );
 }
 
+function isMeaningfulUIMessageChunk(chunk: UIMessageChunk): boolean {
+  switch (chunk.type) {
+    case 'text-delta':
+    case 'reasoning-delta':
+      return typeof chunk.delta === 'string' && chunk.delta.length > 0;
+    case 'tool-input-start':
+    case 'tool-input-delta':
+    case 'tool-input-available':
+    case 'tool-output-available':
+    case 'source-url':
+    case 'source-document':
+    case 'file':
+      return true;
+    default:
+      return false;
+  }
+}
+
 /**
  * Initiates streaming text generation with pre-commit provider failover.
- * Failover only executes before response bytes begin streaming to prevent duplicate deltas.
+ * Nothing is sent to the client until the first meaningful content chunk arrives;
+ * errors or timeouts before that point fail over cleanly to the next configured provider.
+ * Once content starts streaming, provider switching is locked and metrics are recorded when the stream finishes.
  */
 export async function initiateStreamingChatWithFailover(params: {
   system: string;
@@ -340,6 +373,7 @@ export async function initiateStreamingChatWithFailover(params: {
   tools?: ToolSet;
   maxOutputTokens: number;
   abortSignal?: AbortSignal;
+  timeoutMs?: number;
   correlationId?: string;
 }): Promise<{
   response: Response;
@@ -353,12 +387,45 @@ export async function initiateStreamingChatWithFailover(params: {
     throw new Error('No live AI providers configured for streaming.');
   }
 
+  const timeoutMs = params.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS;
+  const serializedInput = `${params.system}\n${JSON.stringify(params.messages)}`;
   const startTime = performance.now();
+  let lastClassified: ClassifiedAIError | null = null;
   let lastError: unknown = null;
 
   for (let idx = 0; idx < providers.length; idx++) {
     const provider = providers[idx]!;
     const failoverOccurred = idx > 0;
+    const attemptController = new AbortController();
+    let timedOut = false;
+
+    const timeoutHandle = setTimeout(() => {
+      timedOut = true;
+      attemptController.abort();
+    }, timeoutMs);
+
+    const onCallerAbort = () => {
+      attemptController.abort();
+    };
+    if (params.abortSignal) {
+      if (params.abortSignal.aborted) {
+        clearTimeout(timeoutHandle);
+        attemptController.abort();
+      } else {
+        params.abortSignal.addEventListener('abort', onCallerAbort, {
+          once: true,
+        });
+      }
+    }
+
+    let capturedError: unknown = null;
+    let reportedUsage: LanguageModelUsage | undefined;
+
+    const cleanupTimers = () => {
+      clearTimeout(timeoutHandle);
+      params.abortSignal?.removeEventListener('abort', onCallerAbort);
+    };
+
     try {
       const result = streamText({
         model: createProviderLanguageModel(provider),
@@ -366,10 +433,214 @@ export async function initiateStreamingChatWithFailover(params: {
         tools: params.tools,
         messages: params.messages,
         maxOutputTokens: params.maxOutputTokens,
-        abortSignal: params.abortSignal,
+        maxRetries: 0,
+        abortSignal: attemptController.signal,
+        onError: ({ error }) => {
+          capturedError = error;
+        },
+        onFinish: (event) => {
+          reportedUsage = event.totalUsage;
+        },
       });
 
-      const response = result.toUIMessageStreamResponse({
+      // Prevent unhandled promise rejections on internal StreamTextResult promises when an attempt errors
+      void Promise.resolve(result.usage).catch(() => undefined);
+      void Promise.resolve(result.finishReason).catch(() => undefined);
+      void Promise.resolve(result.response).catch(() => undefined);
+      void Promise.resolve(result.steps).catch(() => undefined);
+
+      const uiStream = toUIMessageStream({
+        stream: result.stream,
+        onError: (err) => {
+          capturedError = capturedError ?? err;
+          return classifyAIError(err, {
+            callerAborted: Boolean(params.abortSignal?.aborted),
+            timedOut,
+          }).safeMessage;
+        },
+      });
+
+      const reader = uiStream.getReader();
+      const bufferedChunks: UIMessageChunk[] = [];
+      let accumulatedOutputText = '';
+      let committed = false;
+      let streamCompletedDuringPreCommit = false;
+      let preCommitFailure: unknown = null;
+
+      while (!committed) {
+        try {
+          const { done, value } = await reader.read();
+          if (done) {
+            if (
+              capturedError ||
+              timedOut ||
+              Boolean(params.abortSignal?.aborted)
+            ) {
+              preCommitFailure =
+                capturedError ??
+                new Error(
+                  timedOut
+                    ? `AI stream timed out after ${timeoutMs}ms.`
+                    : 'Stream aborted before producing content.'
+                );
+            } else {
+              committed = true;
+              streamCompletedDuringPreCommit = true;
+            }
+            break;
+          }
+
+          if (value.type === 'error') {
+            preCommitFailure =
+              capturedError ??
+              new Error(value.errorText || 'Provider failed before first token.');
+            break;
+          }
+
+          bufferedChunks.push(value);
+          if (isMeaningfulUIMessageChunk(value)) {
+            if (
+              value.type === 'text-delta' ||
+              value.type === 'reasoning-delta'
+            ) {
+              accumulatedOutputText += value.delta;
+            }
+            committed = true;
+          }
+        } catch (readErr) {
+          preCommitFailure = capturedError ?? readErr;
+          break;
+        }
+      }
+
+      if (!committed) {
+        cleanupTimers();
+        await reader.cancel().catch(() => undefined);
+        throw preCommitFailure ?? new Error('Provider failed before streaming content.');
+      }
+
+      let metricsRecorded = false;
+      const finalizeStreamMetrics = (
+        success: boolean,
+        errorCategory?: AIErrorCategory
+      ) => {
+        if (metricsRecorded) return;
+        metricsRecorded = true;
+        cleanupTimers();
+
+        const usage = estimateTokenUsageAndCost({
+          provider: provider.type,
+          model: provider.model,
+          inputText: serializedInput,
+          outputText: accumulatedOutputText,
+          actualInputTokens: reportedUsage?.inputTokens,
+          actualOutputTokens: reportedUsage?.outputTokens,
+        });
+
+        recordAIMetric({
+          correlationId,
+          operationName: 'career-chat-stream',
+          provider: provider.type,
+          model: provider.model,
+          latencyMs: Number((performance.now() - startTime).toFixed(2)),
+          success,
+          isDemo: false,
+          failoverOccurred,
+          attempts: idx + 1,
+          errorCategory,
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+          estimatedCostUsd: usage.estimatedCostUsd,
+          timestamp: new Date().toISOString(),
+        });
+      };
+
+      const committedStream = new ReadableStream<UIMessageChunk>({
+        start(controller) {
+          for (const chunk of bufferedChunks) {
+            controller.enqueue(chunk);
+          }
+          if (streamCompletedDuringPreCommit) {
+            finalizeStreamMetrics(true);
+            controller.close();
+          }
+        },
+        async pull(controller) {
+          try {
+            const { done, value } = await reader.read();
+            if (done) {
+              if (capturedError || timedOut) {
+                const cls = classifyAIError(
+                  capturedError ??
+                    new Error(`AI stream timed out after ${timeoutMs}ms.`),
+                  {
+                    callerAborted: Boolean(params.abortSignal?.aborted),
+                    timedOut,
+                  }
+                );
+                finalizeStreamMetrics(false, cls.category);
+              } else {
+                finalizeStreamMetrics(true);
+              }
+              controller.close();
+              return;
+            }
+
+            if (value.type === 'error') {
+              const cls = classifyAIError(
+                capturedError ?? new Error(value.errorText),
+                {
+                  callerAborted: Boolean(params.abortSignal?.aborted),
+                  timedOut,
+                }
+              );
+              controller.enqueue({
+                type: 'error',
+                errorText: cls.safeMessage,
+              });
+              finalizeStreamMetrics(false, cls.category);
+              await reader.cancel().catch(() => undefined);
+              controller.close();
+              return;
+            }
+
+            if (
+              value.type === 'text-delta' ||
+              value.type === 'reasoning-delta'
+            ) {
+              accumulatedOutputText += value.delta;
+            }
+            controller.enqueue(value);
+          } catch (midErr) {
+            // Content already started streaming — never switch providers mid-stream
+            const cls = classifyAIError(capturedError ?? midErr, {
+              callerAborted: Boolean(params.abortSignal?.aborted),
+              timedOut,
+            });
+            controller.enqueue({
+              type: 'error',
+              errorText: cls.safeMessage,
+            });
+            finalizeStreamMetrics(false, cls.category);
+            await reader.cancel().catch(() => undefined);
+            controller.close();
+          }
+        },
+        async cancel() {
+          const callerAborted = Boolean(params.abortSignal?.aborted);
+          if (timedOut) {
+            finalizeStreamMetrics(false, 'TIMEOUT');
+          } else if (callerAborted) {
+            finalizeStreamMetrics(false, 'USER_ABORTED');
+          } else {
+            finalizeStreamMetrics(true);
+          }
+          await reader.cancel().catch(() => undefined);
+        },
+      });
+
+      const response = createUIMessageStreamResponse({
+        stream: committedStream,
         headers: {
           'x-correlation-id': correlationId,
           'x-hitai-provider': provider.type,
@@ -377,34 +648,22 @@ export async function initiateStreamingChatWithFailover(params: {
         },
       });
 
-      recordAIMetric({
-        correlationId,
-        operationName: 'career-chat-stream',
-        provider: provider.type,
-        model: provider.model,
-        latencyMs: Number((performance.now() - startTime).toFixed(2)),
-        success: true,
-        isDemo: false,
-        failoverOccurred,
-        attempts: idx + 1,
-        inputTokens: Math.ceil(JSON.stringify(params.messages).length / 4),
-        outputTokens: 0,
-        estimatedCostUsd: 0,
-        timestamp: new Date().toISOString(),
-      });
-
       return { response, provider, failoverOccurred, correlationId };
     } catch (err) {
+      cleanupTimers();
       lastError = err;
       const classified = classifyAIError(err, {
         callerAborted: Boolean(params.abortSignal?.aborted),
+        timedOut,
       });
+      lastClassified = classified;
+
       if (!classified.failoverEligible || idx + 1 >= providers.length) {
         recordAIMetric({
           correlationId,
           operationName: 'career-chat-stream',
-          provider: provider.type,
-          model: provider.model,
+          provider: providers[0]!.type,
+          model: providers[0]!.model,
           latencyMs: Number((performance.now() - startTime).toFixed(2)),
           success: false,
           isDemo: false,
@@ -416,17 +675,24 @@ export async function initiateStreamingChatWithFailover(params: {
           estimatedCostUsd: 0,
           timestamp: new Date().toISOString(),
         });
-        throw err;
+        throw new Error(classified.safeMessage);
       }
-      logStructuredEvent('warn', 'Streaming init failed; failing over before bytes sent', {
-        correlationId,
-        failedProvider: provider.type,
-        nextProvider: providers[idx + 1]?.type,
-      });
+
+      logStructuredEvent(
+        'warn',
+        'Streaming failed before first content chunk; failing over to secondary provider',
+        {
+          correlationId,
+          failedProvider: provider.type,
+          nextProvider: providers[idx + 1]?.type,
+          errorCategory: classified.category,
+        }
+      );
     }
   }
 
-  throw lastError instanceof Error
-    ? lastError
-    : new Error('Unable to start AI stream.');
+  throw new Error(
+    lastClassified?.safeMessage ||
+      (lastError instanceof Error ? lastError.message : 'Unable to start AI stream.')
+  );
 }

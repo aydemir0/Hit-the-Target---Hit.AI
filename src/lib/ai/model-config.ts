@@ -17,12 +17,15 @@ export const DEFAULT_ANTHROPIC_MODEL = DEFAULT_MODEL;
 export const DEFAULT_AI_TIMEOUT_MS = 12_000;
 export const DEFAULT_MAX_RETRIES_PER_PROVIDER = 1;
 
+// Official base token rates (USD per 1M tokens), verified against
+// https://console.groq.com/docs/models (openai/gpt-oss-120b: $0.33 in / $0.71 out) and
+// https://platform.claude.com/docs/en/about-claude/pricing (claude-sonnet-5-6: $2.00 in / $10.00 out)
 const MODEL_PRICING_USD_PER_1M: Record<
   ConfiguredProviderType,
   { input: number; output: number }
 > = {
-  groq: { input: 0.15, output: 0.75 },
-  anthropic: { input: 3.0, output: 15.0 },
+  groq: { input: 0.33, output: 0.71 },
+  anthropic: { input: 2.0, output: 10.0 },
 };
 
 /**

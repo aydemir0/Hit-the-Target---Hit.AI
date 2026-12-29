@@ -5,6 +5,11 @@ import {
   evaluateInterviewAnswerAction,
   startInterviewSessionAction,
 } from '@/app/actions/career-actions';
+import {
+  formatCareerActionValidationError,
+  interviewEvalSchema,
+  interviewStartSchema,
+} from '@/lib/ai/career-action-schemas';
 import type {
   InterviewAnswerEvaluation,
   InterviewQuestionItem,
@@ -63,19 +68,28 @@ export default function InterviewPage() {
     e.preventDefault();
     setError(null);
     if (!targetRole.trim()) {
-      setError('Target role is required.');
+      setError('Target Role is required.');
+      return;
+    }
+
+    const payload = {
+      targetRole: targetRole.trim(),
+      jobDescription: jobDescription.trim(),
+      count: questionCount,
+      candidate: activeProfile,
+      allowAiProcessing: account.allowAiProcessing,
+    };
+    const validation = interviewStartSchema.safeParse(payload);
+    if (!validation.success) {
+      setError(
+        formatCareerActionValidationError('interview-start', validation.error)
+      );
       return;
     }
 
     setIsStarting(true);
     try {
-      const res = await startInterviewSessionAction({
-        targetRole: targetRole.trim(),
-        jobDescription: jobDescription.trim(),
-        count: questionCount,
-        candidate: activeProfile,
-        allowAiProcessing: account.allowAiProcessing,
-      });
+      const res = await startInterviewSessionAction(payload);
       setQuestions(res.questions);
       setActiveIndex(0);
       setAnswers({});
@@ -105,16 +119,25 @@ export default function InterviewPage() {
       return;
     }
 
+    const payload = {
+      question: currentQuestion.question,
+      category: currentQuestion.category,
+      focusSkill: currentQuestion.focusArea,
+      candidateAnswer: answerText,
+      targetRole,
+      allowAiProcessing: account.allowAiProcessing,
+    };
+    const validation = interviewEvalSchema.safeParse(payload);
+    if (!validation.success) {
+      setError(
+        formatCareerActionValidationError('interview-eval', validation.error)
+      );
+      return;
+    }
+
     setIsEvaluating(true);
     try {
-      const evalResult = await evaluateInterviewAnswerAction({
-        question: currentQuestion.question,
-        category: currentQuestion.category,
-        focusSkill: currentQuestion.focusArea,
-        candidateAnswer: answerText,
-        targetRole,
-        allowAiProcessing: account.allowAiProcessing,
-      });
+      const evalResult = await evaluateInterviewAnswerAction(payload);
 
       const nextEvaluations = {
         ...evaluations,

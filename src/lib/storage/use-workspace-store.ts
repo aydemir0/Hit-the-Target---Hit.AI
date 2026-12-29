@@ -11,6 +11,7 @@ import {
   InMemoryTenantVectorStore,
   type RetrievedChunkResult,
 } from '@/lib/rag/retriever';
+import { isSupabaseConfigured } from '@/lib/supabase/client';
 import type {
   JobApplication,
   ResumeVersionRecord,
@@ -18,6 +19,7 @@ import type {
 } from '@/types';
 
 export const LEGACY_APPLICATIONS_KEY = 'hitai_job_applications';
+export const LEGACY_APPLICATIONS_OWNER_KEY = 'hitai_legacy_applications_owner_v2';
 const ACTIVE_ACCOUNT_KEY = 'hitai_active_account_v2';
 const ACCOUNTS_REGISTRY_KEY = 'hitai_accounts_registry_v2';
 
@@ -111,6 +113,49 @@ function userStorageKey(userId: string): string {
   return `hitai_tenant_${userId}_v2`;
 }
 
+function buildApplicationFingerprint(
+  item: Pick<JobApplication, 'companyName' | 'jobTitle' | 'applicationDate'>
+): string {
+  return `${item.companyName.trim().toLowerCase()}::${item.jobTitle
+    .trim()
+    .toLowerCase()}::${item.applicationDate}`;
+}
+
+function collectOtherTenantApplications(
+  currentUserId: string,
+  knownAccounts: WorkspaceAccount[]
+): { ids: Set<string>; fingerprints: Set<string> } {
+  const ids = new Set<string>();
+  const fingerprints = new Set<string>();
+  if (typeof window === 'undefined') return { ids, fingerprints };
+
+  const candidateIds = new Set<string>([
+    DEFAULT_ACCOUNT.userId,
+    ...knownAccounts.map((a) => a.userId),
+  ]);
+  candidateIds.delete(currentUserId);
+
+  for (const otherId of candidateIds) {
+    const rawOther = window.localStorage.getItem(userStorageKey(otherId));
+    if (!rawOther) continue;
+    try {
+      const parsed = JSON.parse(rawOther) as Partial<UserWorkspaceData>;
+      if (Array.isArray(parsed.applications)) {
+        for (const app of parsed.applications) {
+          if (app?.id) ids.add(app.id);
+          if (app?.companyName && app?.jobTitle && app?.applicationDate) {
+            fingerprints.add(buildApplicationFingerprint(app));
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed tenant entry
+    }
+  }
+
+  return { ids, fingerprints };
+}
+
 let cachedRawSnapshot = '';
 let cachedParsedSnapshot: {
   account: WorkspaceAccount;
@@ -146,7 +191,9 @@ function readSnapshot() {
   const rawUserData =
     window.localStorage.getItem(userStorageKey(account.userId)) || '';
   const rawLegacy = window.localStorage.getItem(LEGACY_APPLICATIONS_KEY) || '';
-  const composite = `${rawAccount}|||${rawRegistry}|||${rawUserData}|||${rawLegacy}`;
+  const rawLegacyOwner =
+    window.localStorage.getItem(LEGACY_APPLICATIONS_OWNER_KEY) || '';
+  const composite = `${rawAccount}|||${rawRegistry}|||${rawUserData}|||${rawLegacy}|||${rawLegacyOwner}`;
 
   if (composite === cachedRawSnapshot) {
     return cachedParsedSnapshot;
@@ -201,11 +248,28 @@ function readSnapshot() {
     : null;
 
   let legacyCount = 0;
-  if (rawLegacy) {
+  if (rawLegacy && (!rawLegacyOwner || rawLegacyOwner === account.userId)) {
     try {
       const parsedLegacy = JSON.parse(rawLegacy);
       if (Array.isArray(parsedLegacy)) {
-        legacyCount = parsedLegacy.length;
+        const otherOwned = collectOtherTenantApplications(
+          account.userId,
+          accounts
+        );
+        legacyCount = parsedLegacy.filter((item: Partial<JobApplication>) => {
+          if (!item?.companyName || !item?.jobTitle || !item?.applicationDate) {
+            return false;
+          }
+          if (item.id && otherOwned.ids.has(item.id)) return false;
+          return !otherOwned.fingerprints.has(
+            buildApplicationFingerprint(
+              item as Pick<
+                JobApplication,
+                'companyName' | 'jobTitle' | 'applicationDate'
+              >
+            )
+          );
+        }).length;
       }
     } catch {
       legacyCount = 0;
@@ -230,13 +294,6 @@ function getServerSnapshot() {
 function writeUserData(userId: string, next: UserWorkspaceData) {
   if (typeof window === 'undefined') return;
   window.localStorage.setItem(userStorageKey(userId), JSON.stringify(next));
-  // Keep legacy key synced for default local account so existing components/tests continue to interoperate seamlessly
-  if (userId === DEFAULT_ACCOUNT.userId) {
-    window.localStorage.setItem(
-      LEGACY_APPLICATIONS_KEY,
-      JSON.stringify(next.applications)
-    );
-  }
   emitWorkspaceChange();
 }
 
@@ -389,6 +446,13 @@ export function useWorkspaceStore() {
     if (typeof window === 'undefined') {
       return { migratedCount: 0, skippedDuplicates: 0 };
     }
+    const existingOwner = window.localStorage.getItem(
+      LEGACY_APPLICATIONS_OWNER_KEY
+    );
+    if (existingOwner && existingOwner !== account.userId) {
+      return { migratedCount: 0, skippedDuplicates: 0 };
+    }
+
     const raw = window.localStorage.getItem(LEGACY_APPLICATIONS_KEY);
     if (!raw) return { migratedCount: 0, skippedDuplicates: 0 };
 
@@ -400,24 +464,27 @@ export function useWorkspaceStore() {
       return { migratedCount: 0, skippedDuplicates: 0 };
     }
 
-    const current = readSnapshot().data;
-    const seen = new Set(
-      current.applications.map(
-        (a) =>
-          `${a.companyName.trim().toLowerCase()}::${a.jobTitle
-            .trim()
-            .toLowerCase()}::${a.applicationDate}`
-      )
+    const snap = readSnapshot();
+    const current = snap.data;
+    const otherOwned = collectOtherTenantApplications(
+      account.userId,
+      snap.accounts
     );
+    const seen = new Set(current.applications.map(buildApplicationFingerprint));
 
     const added: JobApplication[] = [];
     let skipped = 0;
+    let ownedByAnotherTenant = 0;
 
     for (const item of legacyList) {
-      if (!item?.companyName || !item?.jobTitle || !item?.applicationDate) continue;
-      const fp = `${item.companyName.trim().toLowerCase()}::${item.jobTitle
-        .trim()
-        .toLowerCase()}::${item.applicationDate}`;
+      if (!item?.companyName || !item?.jobTitle || !item?.applicationDate) {
+        continue;
+      }
+      const fp = buildApplicationFingerprint(item);
+      if ((item.id && otherOwned.ids.has(item.id)) || otherOwned.fingerprints.has(fp)) {
+        ownedByAnotherTenant += 1;
+        continue;
+      }
       if (seen.has(fp)) {
         skipped += 1;
         continue;
@@ -428,6 +495,20 @@ export function useWorkspaceStore() {
         id: item.id || crypto.randomUUID(),
       });
     }
+
+    if (added.length === 0 && skipped === 0 && ownedByAnotherTenant > 0) {
+      // Stale mirror left by pre-upgrade default workspace: clean up shared key without leaking
+      window.localStorage.setItem(
+        LEGACY_APPLICATIONS_OWNER_KEY,
+        DEFAULT_ACCOUNT.userId
+      );
+      window.localStorage.removeItem(LEGACY_APPLICATIONS_KEY);
+      emitWorkspaceChange();
+      return { migratedCount: 0, skippedDuplicates: 0 };
+    }
+
+    window.localStorage.setItem(LEGACY_APPLICATIONS_OWNER_KEY, account.userId);
+    window.localStorage.removeItem(LEGACY_APPLICATIONS_KEY);
 
     writeUserData(account.userId, {
       ...current,
@@ -495,28 +576,63 @@ export function useWorkspaceStore() {
       displayName?: string;
       authProvider?: 'local-isolated' | 'supabase';
       userId?: string;
+      verifiedSupabaseUserId?: string;
     }) => {
-      if (typeof window === 'undefined') return;
+      if (typeof window === 'undefined') {
+        return { ok: false as const, error: 'Browser storage unavailable.' };
+      }
       const cleanEmail = params.email.trim().toLowerCase();
-      if (!cleanEmail) return;
+      if (!cleanEmail) {
+        return { ok: false as const, error: 'Email address is required.' };
+      }
 
       const snap = readSnapshot();
       const existing = snap.accounts.find(
         (a) => a.email.toLowerCase() === cleanEmail
       );
-      const nextAccount: WorkspaceAccount = existing ?? {
-        userId:
-          params.userId ||
-          `usr_${cleanEmail.replace(/[^a-z0-9]/g, '_').slice(0, 24)}`,
-        email: cleanEmail,
-        displayName:
-          params.displayName?.trim() || cleanEmail.split('@')[0] || 'User',
-        authProvider: params.authProvider ?? 'local-isolated',
-        allowAiProcessing: true,
-      };
 
-      const nextAccounts = existing
-        ? snap.accounts
+      const requiresSupabasePassword =
+        isSupabaseConfigured() ||
+        existing?.authProvider === 'supabase' ||
+        params.authProvider === 'supabase';
+
+      if (requiresSupabasePassword && !params.verifiedSupabaseUserId) {
+        return {
+          ok: false as const,
+          error:
+            'Supabase accounts require password authentication. Please sign in with your email and password.',
+        };
+      }
+
+      const nextAccount: WorkspaceAccount = params.verifiedSupabaseUserId
+        ? {
+            userId: params.verifiedSupabaseUserId,
+            email: cleanEmail,
+            displayName:
+              params.displayName?.trim() ||
+              existing?.displayName ||
+              cleanEmail.split('@')[0] ||
+              'User',
+            authProvider: 'supabase',
+            allowAiProcessing: existing?.allowAiProcessing ?? true,
+          }
+        : existing ?? {
+            userId: params.userId || `usr_${crypto.randomUUID()}`,
+            email: cleanEmail,
+            displayName:
+              params.displayName?.trim() || cleanEmail.split('@')[0] || 'User',
+            authProvider: 'local-isolated',
+            allowAiProcessing: true,
+          };
+
+      const nextAccounts = snap.accounts.some(
+        (a) => a.userId === nextAccount.userId || a.email.toLowerCase() === cleanEmail
+      )
+        ? snap.accounts.map((a) =>
+            a.userId === nextAccount.userId || a.email.toLowerCase() === cleanEmail
+              ? nextAccount
+              : a
+          )
         : [nextAccount, ...snap.accounts];
 
       window.localStorage.setItem(
@@ -528,6 +644,7 @@ export function useWorkspaceStore() {
         JSON.stringify(nextAccounts)
       );
       emitWorkspaceChange();
+      return { ok: true as const, account: nextAccount };
     },
     []
   );
@@ -556,7 +673,10 @@ export function useWorkspaceStore() {
   const wipeCurrentAccountData = useCallback(() => {
     if (typeof window === 'undefined') return;
     window.localStorage.removeItem(userStorageKey(account.userId));
-    if (account.userId === DEFAULT_ACCOUNT.userId) {
+    const legacyOwner = window.localStorage.getItem(
+      LEGACY_APPLICATIONS_OWNER_KEY
+    );
+    if (legacyOwner === account.userId) {
       window.localStorage.removeItem(LEGACY_APPLICATIONS_KEY);
     }
     emitWorkspaceChange();

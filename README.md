@@ -36,7 +36,7 @@ flowchart TD
     Engine["Structured Decision Engine (MATCHED / CONTRADICTED / UNKNOWN / NOT_APPLICABLE)"]
     Gateway["AI Provider Gateway (Timeouts + Bounded Exponential Backoff + Schema Validation)"]
     Groq["Primary LLM: Groq (openai/gpt-oss-120b)"]
-    Anthropic["Secondary Failover LLM: Anthropic (claude-3-5-sonnet)"]
+    Anthropic["Secondary Failover LLM: Anthropic (claude-sonnet-5-6)"]
     Demo["Deterministic Policy & Feature Engine (Explicitly Labeled Offline Mode)"]
     CV["CV Document Parser (PDF / DOCX / Text + Magic-Byte Validation)"]
     RAG["128-d Semantic + Lexical Hybrid RAG Retriever (Strict userId Isolation)"]
@@ -70,7 +70,7 @@ To resolve the documented V2 evaluation failure (where sparse candidate profiles
 
 ### 2. AI Provider Failover & Reliability (`src/lib/ai/provider-gateway.ts`)
 - **Primary Provider:** Groq (`GROQ_API_KEY`, default model `openai/gpt-oss-120b`).
-- **Secondary Runtime Failover:** Anthropic (`ANTHROPIC_API_KEY`, default model `claude-3-5-sonnet-20241022`).
+- **Secondary Runtime Failover:** Anthropic (`ANTHROPIC_API_KEY`, default model `claude-sonnet-5-6`).
 - **Error Classification (`src/lib/ai/error-classifier.ts`):** Classifies `RATE_LIMITED (429)`, `TIMEOUT`, `PROVIDER_UNAVAILABLE (5xx/network)`, `AUTH_INVALID (401/403)`, `SCHEMA_VALIDATION`, and `USER_ABORTED`.
 - **Bounded Retries & Cancellation:** Per-attempt `AbortSignal` timeouts (`12s` default) + exponential backoff with jitter. Caller cancellation (`USER_ABORTED`) halts immediately with zero retries and zero failover. Streaming failover occurs strictly pre-commit so partial streams are never duplicated.
 
