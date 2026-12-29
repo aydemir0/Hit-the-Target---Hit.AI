@@ -729,14 +729,27 @@ function claimsUnverifiedCandidateTech(
 export function reconcileAIWithPolicy(
   aiRaw: Partial<PrioritizationResult>,
   baseline: PrioritizationResult,
-  candidate: CandidateProfileInput
+  candidate: CandidateProfileInput,
+  ragChunks: CandidateResumeChunk[] = []
 ): EnrichedPrioritizationResult {
-  const corpus = collectCandidateEvidenceCorpus(candidate);
+  const existingChunkIds = new Set(
+    (candidate.resumeChunks ?? []).map((c) => c.id)
+  );
+  const extraChunks = ragChunks.filter((c) => !existingChunkIds.has(c.id));
+  const mergedCandidate: CandidateProfileInput =
+    extraChunks.length > 0
+      ? {
+          ...candidate,
+          resumeChunks: [...(candidate.resumeChunks ?? []), ...extraChunks],
+        }
+      : candidate;
+
+  const corpus = collectCandidateEvidenceCorpus(mergedCandidate);
   const fullCandidateText = [
-    ...(candidate.skills || []),
-    candidate.experienceLevel || '',
-    candidate.targetRole || '',
-    candidate.summary || '',
+    ...(mergedCandidate.skills || []),
+    mergedCandidate.experienceLevel || '',
+    mergedCandidate.targetRole || '',
+    mergedCandidate.summary || '',
     ...corpus.map((c) => c.text),
   ].join(' ');
 
