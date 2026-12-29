@@ -71,3 +71,69 @@ describe('Paket 3.1 — Total Experience Priority Over Single Internship / Ambig
     expect(result.recommendation).toBe('Maybe');
   });
 });
+
+import { extractMatchingTechnologies } from '@/lib/ai/tools/inspect-job-posting';
+import { extractStructuredProfileFromText } from '@/lib/cv/profile-extractor';
+
+describe('Paket 3.2 — Everyday English Words Must Not Be Misclassified as Technologies', () => {
+  test('"rest of the team", "react quickly", and "express interest" produce zero technologies', () => {
+    expect(
+      extractMatchingTechnologies('Collaborate with the rest of the team.', {
+        includeExtended: true,
+      })
+    ).toEqual([]);
+
+    expect(
+      extractMatchingTechnologies(
+        'Able to react quickly to warehouse incidents.',
+        { includeExtended: true }
+      )
+    ).toEqual([]);
+
+    expect(
+      extractMatchingTechnologies(
+        'Candidates may express interest in shift leadership.',
+        { includeExtended: true }
+      )
+    ).toEqual([]);
+  });
+
+  test('Warehouse supervisor CV with capitalized bullet verbs and everyday "go" phrases does NOT extract React, REST, Express, or Go', () => {
+    const warehouseCv = `
+      Mehmet Yılmaz
+      Warehouse Supervisor
+
+      Summary
+      5 years of experience helping logistics operations go smoothly. Ready to go, reliable shift lead.
+
+      Experience
+      - React quickly to inventory shortages and delivery delays.
+      - Coordinate daily shipments with the rest of the team.
+      - Express interest in workplace safety and express delivery scheduling.
+    `;
+
+    const extracted = extractStructuredProfileFromText(warehouseCv);
+    expect(extracted.profile.skills).not.toContain('React');
+    expect(extracted.profile.skills).not.toContain('REST');
+    expect(extracted.profile.skills).not.toContain('Express');
+    expect(extracted.profile.skills).not.toContain('Go');
+    expect(extracted.profile.skills).toEqual([]);
+  });
+
+  test('"React, TypeScript, REST APIs" and real Express / Go engineering contexts continue to be recognized', () => {
+    expect(
+      extractMatchingTechnologies('React, TypeScript, REST APIs', {
+        includeExtended: true,
+      })
+    ).toEqual(expect.arrayContaining(['React', 'TypeScript', 'REST']));
+
+    expect(
+      extractMatchingTechnologies(
+        'Backend stack: Node.js, Express, Go, and RESTful services (React.js frontend).',
+        { includeExtended: true }
+      )
+    ).toEqual(
+      expect.arrayContaining(['Node.js', 'Express', 'Go', 'REST', 'React'])
+    );
+  });
+});
