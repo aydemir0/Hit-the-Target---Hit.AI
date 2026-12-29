@@ -83,27 +83,79 @@ function inferCandidateMaxYears(
   }
 
   const combined = evidenceTexts.join(' ');
-  if (/\bless\s+than\s+(?:one|1)\s+year\b/i.test(combined)) {
-    return 0.5;
-  }
-  const monthsMatch = combined.match(/\b(\d{1,2})\s*(?:months?|aylık|ay)\b/i);
-  if (monthsMatch?.[1]) {
-    const months = Number.parseInt(monthsMatch[1], 10);
-    if (!Number.isNaN(months) && months < 24) {
-      return Number((months / 12).toFixed(2));
-    }
-  }
-  if (/\b(?:first[-\s]+year\s+student|undergraduate\s+student|yeni\s+mezun|recent\s+graduate)\b/i.test(combined)) {
-    return 0.5;
-  }
+  const totalYearsCandidates: number[] = [];
 
-  const yearsMatch = combined.match(/\b(\d{1,2})\+?\s*(?:years?|yrs?|yıl)\b/i);
-  if (yearsMatch?.[1]) {
-    const yrs = Number.parseInt(yearsMatch[1], 10);
-    if (!Number.isNaN(yrs)) return yrs;
+  const collectYears = (rx: RegExp) => {
+    for (const match of combined.matchAll(rx)) {
+      const rawNum = match[1];
+      if (!rawNum) continue;
+      const yrs = Number.parseInt(rawNum, 10);
+      if (!Number.isNaN(yrs) && yrs > 0 && yrs <= 45) {
+        totalYearsCandidates.push(yrs);
+      }
+    }
+  };
+
+  // Priority 1: Explicit total experience in years (English & Turkish)
+  collectYears(
+    /(?:^|[^\p{L}\p{N}])(\d{1,2})\+?\s*(?:years?|yrs?|yıl|yıllık|yıldır|sene|senelik)\s+(?:of\s+)?(?:[\p{L}-]+\s+){0,3}(?:experience|deneyim[\p{L}]*|tecrübe[\p{L}]*)(?=$|[^\p{L}\p{N}])/giu
+  );
+  collectYears(
+    /(?:^|[^\p{L}\p{N}])(?:total(?:\s+of)?|over|more\s+than|toplam|en\s+az)\s+(\d{1,2})\+?\s*(?:years?|yrs?|yıl|yıllık|yıldır|sene|senelik)(?=$|[^\p{L}\p{N}])/giu
+  );
+  collectYears(
+    /(?:^|[^\p{L}\p{N}])(\d{1,2})\s*\+\s*(?:years?|yrs?|yıl|sene)(?=$|[^\p{L}\p{N}])/giu
+  );
+  collectYears(
+    /(?:^|[^\p{L}\p{N}])(\d{1,2})\s*(?:yıldır|senedir)(?=$|[^\p{L}\p{N}])/giu
+  );
+
+  if (totalYearsCandidates.length > 0) {
+    return Math.max(...totalYearsCandidates);
   }
 
   const seniority = normalizeCandidateSeniority(profile);
+  if (seniority === 'Senior' || seniority === 'Mid') {
+    return null;
+  }
+
+  if (
+    /\bless\s+than\s+(?:one|1)\s+year\b/i.test(combined) ||
+    /(?:^|[^\p{L}\p{N}])(?:bir|1)\s+(?:yıldan|seneden)\s+az(?=$|[^\p{L}\p{N}])/iu.test(
+      combined
+    )
+  ) {
+    return 0.5;
+  }
+
+  // Never count a single internship duration as total experience; only accept explicit non-internship total experience in months
+  const internshipCueRx =
+    /(?:^|[^\p{L}\p{N}])(?:intern|internship|staj[\p{L}]*)(?=$|[^\p{L}\p{N}])/iu;
+  const explicitMonthsExpRx =
+    /(?:^|[^\p{L}\p{N}])(\d{1,2})\s*(?:months?|aylık|ay)\s+(?:of\s+)?(?:[\p{L}-]+\s+){0,2}(?:experience|deneyim[\p{L}]*|tecrübe[\p{L}]*)(?=$|[^\p{L}\p{N}])/iu;
+
+  const clauses = combined
+    .split(/[.!?\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  for (const clause of clauses) {
+    if (internshipCueRx.test(clause)) continue;
+    const monthsMatch = clause.match(explicitMonthsExpRx);
+    if (monthsMatch?.[1]) {
+      const months = Number.parseInt(monthsMatch[1], 10);
+      if (!Number.isNaN(months) && months > 0 && months < 24) {
+        return Number((months / 12).toFixed(2));
+      }
+    }
+  }
+
+  if (
+    /\b(?:first[-\s]+year\s+student|undergraduate\s+student)\b/i.test(combined)
+  ) {
+    return 0.5;
+  }
+
   if (seniority === 'Intern') return 0.5;
   return null;
 }
@@ -350,9 +402,11 @@ export function evaluateJobMatchDeterministically(params: {
       const candRank =
         candidateSeniority !== 'Unknown'
           ? SENIORITY_RANK[candidateSeniority]
-          : candidateMaxYears !== null && candidateMaxYears < 2
-            ? 1
-            : 2;
+          : candidateMaxYears !== null && candidateMaxYears >= 5
+            ? 3
+            : candidateMaxYears !== null && candidateMaxYears < 2
+              ? 1
+              : 2;
 
       const yearsContradicted =
         minYearsRequired !== null &&
