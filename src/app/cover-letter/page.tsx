@@ -1,19 +1,22 @@
 'use client';
 
 import React, { useState } from 'react';
+import Link from 'next/link';
 import { createCoverLetterAction } from '@/app/actions/career-actions';
 import type {
   CoverLetterLength,
   CoverLetterResult,
   CoverLetterTone,
 } from '@/lib/features/career-features';
-import { useWorkspaceStore } from '@/lib/storage/use-workspace-store';
+import {
+  DEMO_FIXTURE_PROFILE,
+  useWorkspaceStore,
+} from '@/lib/storage/use-workspace-store';
 
 export default function CoverLetterPage() {
   const {
     account,
-    activeProfile,
-    isUsingDemoFixture,
+    customProfile,
     applications,
     retrieveRagEvidence,
     recordSavedAnalysis,
@@ -27,6 +30,7 @@ export default function CoverLetterPage() {
   const [length, setLength] = useState<CoverLetterLength>('standard');
 
   const [result, setResult] = useState<CoverLetterResult | null>(null);
+  const [isSampleOutput, setIsSampleOutput] = useState(false);
   const [editableText, setEditableText] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -58,6 +62,13 @@ export default function CoverLetterPage() {
       return;
     }
 
+    if (!customProfile) {
+      setError(
+        'No personal candidate profile saved yet. Please set up your profile on /profile first, or use the separate "Generate Sample Cover Letter (Demo Candidate)" button to preview an example.'
+      );
+      return;
+    }
+
     setIsLoading(true);
     try {
       const ragChunks = retrieveRagEvidence(jobDescription, 3);
@@ -67,12 +78,13 @@ export default function CoverLetterPage() {
         jobDescription: jobDescription.trim(),
         tone,
         length,
-        candidate: activeProfile,
+        candidate: customProfile,
         ragChunks,
         allowAiProcessing: account.allowAiProcessing,
       });
 
       setResult(generated);
+      setIsSampleOutput(false);
       setEditableText(generated.coverLetter);
       recordSavedAnalysis({
         analysisType: 'cover_letter',
@@ -84,6 +96,47 @@ export default function CoverLetterPage() {
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Could not generate cover letter.'
+      );
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleGenerateSample = async () => {
+    setError(null);
+    setCopied(false);
+
+    const sampleCompany = companyName.trim() || 'Example Corp';
+    const sampleRole =
+      jobTitle.trim() ||
+      DEMO_FIXTURE_PROFILE.targetRole ||
+      'Junior Full-Stack Software Engineer';
+    const sampleJd =
+      jobDescription.trim().length >= 15
+        ? jobDescription.trim()
+        : 'Sample role seeking a Junior Full-Stack Software Engineer experienced with TypeScript, React, Next.js, Git, and REST APIs.';
+
+    setIsLoading(true);
+    try {
+      const generated = await createCoverLetterAction({
+        companyName: sampleCompany,
+        jobTitle: sampleRole,
+        jobDescription: sampleJd,
+        tone,
+        length,
+        candidate: DEMO_FIXTURE_PROFILE,
+        ragChunks: [],
+        allowAiProcessing: false,
+      });
+
+      setResult(generated);
+      setIsSampleOutput(true);
+      setEditableText(generated.coverLetter);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Could not generate sample cover letter.'
       );
     } finally {
       setIsLoading(false);
@@ -103,8 +156,7 @@ export default function CoverLetterPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `cover-letter-${companyName
-      .trim()
+    a.download = `cover-letter-${(companyName.trim() || 'sample')
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')}.${ext}`;
     a.click();
@@ -118,11 +170,42 @@ export default function CoverLetterPage() {
           Cover Letter Generator
         </h1>
         <p className="mt-1 text-muted-foreground">
-          Generate tailored, fact-verified cover letters grounded strictly in your{' '}
-          {isUsingDemoFixture ? 'demo candidate fixture' : 'verified CV & RAG evidence'}.
-          Unverified qualifications are never fabricated.
+          Generate tailored, fact-verified cover letters grounded strictly in your verified CV & RAG evidence. Unverified qualifications and demo fixtures are never mixed into your real cover letters.
         </p>
       </div>
+
+      {!customProfile && (
+        <section
+          data-testid="profile-required-banner"
+          aria-label="Candidate profile required"
+          className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div className="space-y-1">
+            <h2 className="text-sm font-semibold text-foreground">
+              Personal Candidate Profile Required
+            </h2>
+            <p className="text-xs sm:text-sm text-muted-foreground">
+              Upload your CV or save your verified profile before generating a personal cover letter, or preview an explicitly labeled sample below.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2 shrink-0">
+            <Link
+              href="/profile"
+              className="inline-flex items-center justify-center px-3.5 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95"
+            >
+              Set Up Profile (/profile)
+            </Link>
+            <button
+              type="button"
+              disabled={isLoading}
+              onClick={handleGenerateSample}
+              className="px-3.5 py-2 rounded-lg border border-border bg-card text-foreground text-xs font-semibold hover:bg-muted disabled:opacity-50"
+            >
+              Generate Sample (Demo Candidate)
+            </button>
+          </div>
+        </section>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
         <form
@@ -277,9 +360,11 @@ export default function CoverLetterPage() {
               </h2>
               {result && (
                 <p className="text-xs text-muted-foreground">
-                  {result.isDemo
-                    ? 'Deterministic Evidence Composer (Demo Mode)'
-                    : `Generated via ${result.provider}`}
+                  {isSampleOutput
+                    ? 'Sample Output — Demo Candidate (Fixture)'
+                    : result.isDemo
+                      ? 'Deterministic Evidence Composer (Demo Mode)'
+                      : `Generated via ${result.provider}`}
                 </p>
               )}
             </div>

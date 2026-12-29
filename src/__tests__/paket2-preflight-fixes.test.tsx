@@ -171,12 +171,14 @@ describe('Pre-Paket-2 fixes — targetRole limits, LinkedIn prefill bounds, read
     expect(startAlert.textContent).toMatch(/160/);
     expect(startAlert.textContent).not.toMatch(/too_big|"origin"|\[\s*\{/i);
 
-    // Valid session start, then oversized candidate answer (>8,000 chars)
+    // Start explicit sample session (no saved profile), then test oversized candidate answer (>8,000 chars)
     fireEvent.change(screen.getByLabelText(/Target Role/i), {
       target: { value: 'Backend Software Engineer' },
     });
     fireEvent.click(
-      screen.getByRole('button', { name: /Generate Question Set/i })
+      screen.getByRole('button', {
+        name: /Try Sample Interview \(Demo Candidate\)/i,
+      })
     );
 
     const answerInput = await screen.findByLabelText(/Your Answer/i);

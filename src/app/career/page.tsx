@@ -1,32 +1,86 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
+import Link from 'next/link';
 import {
   ENGINEERING_ROLE_TRACKS,
   buildCareerDevelopmentPlan,
 } from '@/lib/features/career-features';
-import { useWorkspaceStore } from '@/lib/storage/use-workspace-store';
+import {
+  DEMO_FIXTURE_PROFILE,
+  useWorkspaceStore,
+} from '@/lib/storage/use-workspace-store';
 
 export default function CareerDevelopmentPage() {
   const {
-    activeProfile,
-    isUsingDemoFixture,
+    customProfile,
     completedMilestones,
     toggleRoadmapMilestone,
   } = useWorkspaceStore();
 
   const [selectedTrackId, setSelectedTrackId] = useState('fullstack-engineer');
   const [customJobText, setCustomJobText] = useState('');
+  const [showSamplePlan, setShowSamplePlan] = useState(false);
+
+  const effectiveCandidate =
+    customProfile ?? (showSamplePlan ? DEMO_FIXTURE_PROFILE : null);
 
   const plan = useMemo(
     () =>
-      buildCareerDevelopmentPlan({
-        candidate: activeProfile,
-        targetTrackId: selectedTrackId,
-        customTargetJobDescription: customJobText,
-      }),
-    [activeProfile, selectedTrackId, customJobText]
+      effectiveCandidate
+        ? buildCareerDevelopmentPlan({
+            candidate: effectiveCandidate,
+            targetTrackId: selectedTrackId,
+            customTargetJobDescription: customJobText,
+          })
+        : null,
+    [effectiveCandidate, selectedTrackId, customJobText]
   );
+
+  if (!plan) {
+    return (
+      <div className="w-full max-w-6xl mx-auto py-8 px-4 sm:px-6 lg:px-8 space-y-8">
+        <div>
+          <h1 className="text-3xl font-bold tracking-tight text-foreground">
+            Career Development & Skill Gap Intelligence
+          </h1>
+          <p className="mt-1 text-muted-foreground">
+            Compare your verified CV skills against transparent engineering track requirements, track learning milestones, and strengthen weak CV evidence.
+          </p>
+        </div>
+
+        <section
+          data-testid="profile-required-banner"
+          aria-label="Candidate profile required"
+          className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div className="space-y-1">
+            <h2 className="text-base font-semibold text-foreground">
+              Personal Candidate Profile Required
+            </h2>
+            <p className="text-sm text-muted-foreground">
+              Upload your CV or save your candidate profile on /profile to compute accurate skill gaps, or preview a labeled sample career plan below.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2 shrink-0">
+            <Link
+              href="/profile"
+              className="inline-flex items-center justify-center px-4 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95"
+            >
+              Set Up Profile (/profile)
+            </Link>
+            <button
+              type="button"
+              onClick={() => setShowSamplePlan(true)}
+              className="px-4 py-2 rounded-lg border border-border bg-card text-foreground text-xs font-semibold hover:bg-muted"
+            >
+              Preview Sample Career Plan (Demo Candidate)
+            </button>
+          </div>
+        </section>
+      </div>
+    );
+  }
 
   const allMilestones = plan.roadmapPhases.flatMap((p) => p.milestones);
   const completedCount = allMilestones.filter((m) =>
@@ -41,10 +95,36 @@ export default function CareerDevelopmentPage() {
         </h1>
         <p className="mt-1 text-muted-foreground">
           Compare your{' '}
-          {isUsingDemoFixture ? 'demo fixture profile' : 'verified CV skills'}{' '}
+          {!customProfile ? 'sample demo fixture profile' : 'verified CV skills'}{' '}
           against transparent engineering track requirements, track learning milestones, and strengthen weak CV evidence. No fabricated salary or market statistics.
         </p>
       </div>
+
+      {!customProfile && (
+        <section
+          aria-label="Sample preview notice"
+          className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <p className="text-xs sm:text-sm font-medium text-foreground">
+            Sample Output — Demo Candidate (Fixture)
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Link
+              href="/profile"
+              className="inline-flex items-center justify-center px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:opacity-95"
+            >
+              Set Up Profile (/profile)
+            </Link>
+            <button
+              type="button"
+              onClick={() => setShowSamplePlan(false)}
+              className="px-3 py-1.5 rounded-lg border border-border bg-card text-foreground text-xs font-semibold hover:bg-muted"
+            >
+              Exit Sample Preview
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* Track Selection */}
       <section className="bg-card border border-border rounded-xl p-5 space-y-4">
