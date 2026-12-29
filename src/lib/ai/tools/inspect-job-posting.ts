@@ -175,19 +175,35 @@ export function extractMatchingTechnologies(
 }
 
 export function extractMinYearsExperience(text: string): number | null {
+  const unit = '(?:years?|yrs?|yıl|yıllık|yıldır|sene|senelik)';
   const patterns = [
-    /\b(\d{1,2})\s*\+\s*(?:years?|yrs?|yıl)\b/i,
-    /\b(?:minimum|at\s+least|requires?|en\s+az)\s+(\d{1,2})\s*\+?\s*(?:years?|yrs?|yıl)\b/i,
-    /\b(\d{1,2})\s*[-–]\s*\d{1,2}\s*(?:years?|yrs?|yıl)\b/i,
+    new RegExp(
+      `(?<![\\p{L}\\p{N}])(?<!\\d\\s*[-–]\\s*)(\\d{1,2})\\s*\\+\\s*${unit}(?![\\p{L}\\p{N}])`,
+      'giu'
+    ),
+    new RegExp(
+      `(?<![\\p{L}\\p{N}])(?:minimum|min\\.?|at\\s+least|requires?|requiring|en\\s+az|asgari)\\s+(\\d{1,2})\\s*\\+?\\s*${unit}(?![\\p{L}\\p{N}])`,
+      'giu'
+    ),
+    new RegExp(
+      `(?<![\\p{L}\\p{N}])(\\d{1,2})\\s*[-–]\\s*\\d{1,2}\\s*${unit}(?![\\p{L}\\p{N}])`,
+      'giu'
+    ),
+    new RegExp(
+      `(?<![\\p{L}\\p{N}])(?<!\\d\\s*[-–]\\s*)(\\d{1,2})\\s*\\+?\\s*${unit}\\s+(?:of\\s+)?(?:[\\p{L}-]+\\s+){0,3}(?:experience|deneyim[\\p{L}]*|tecrübe[\\p{L}]*)(?![\\p{L}\\p{N}])`,
+      'giu'
+    ),
   ];
 
   let maxMinYears: number | null = null;
   for (const rx of patterns) {
-    const match = text.match(rx);
-    if (match?.[1]) {
-      const parsed = Number.parseInt(match[1], 10);
-      if (!Number.isNaN(parsed) && parsed <= 30) {
-        maxMinYears = maxMinYears === null ? parsed : Math.max(maxMinYears, parsed);
+    for (const match of text.matchAll(rx)) {
+      if (match[1]) {
+        const parsed = Number.parseInt(match[1], 10);
+        if (!Number.isNaN(parsed) && parsed > 0 && parsed <= 30) {
+          maxMinYears =
+            maxMinYears === null ? parsed : Math.max(maxMinYears, parsed);
+        }
       }
     }
   }

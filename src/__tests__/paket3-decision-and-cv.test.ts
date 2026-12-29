@@ -137,3 +137,27 @@ describe('Paket 3.2 — Everyday English Words Must Not Be Misclassified as Tech
     );
   });
 });
+
+import { extractMinYearsExperience } from '@/lib/ai/tools/inspect-job-posting';
+
+describe('Paket 3.3 — Turkish Experience Expressions & Unicode Word Boundaries', () => {
+  test('recognizes "En az 5 yıllık deneyim" as well as "yıldır", "sene", and "senelik" forms', () => {
+    expect(extractMinYearsExperience('En az 5 yıllık deneyim aranmaktadır.')).toBe(5);
+    expect(extractMinYearsExperience('Yazılım geliştirmede 6 yıllık tecrübe.')).toBe(6);
+    expect(extractMinYearsExperience('En az 4 yıldır backend sistemler geliştiren.')).toBe(4);
+    expect(extractMinYearsExperience('7 yıldır aktif yazılım geliştirme deneyimi.')).toBe(7);
+    expect(extractMinYearsExperience('En az 3 sene deneyim sahibi adaylar.')).toBe(3);
+    expect(extractMinYearsExperience('4-6 senelik yazılım geliştirme tecrübesi.')).toBe(4);
+    expect(extractMinYearsExperience('Minimum 5 senelik deneyim.')).toBe(5);
+  });
+
+  test('handles Turkish Unicode letter boundaries properly where JS \\b fails (e.g. ş, ı, ç, ğ, ü, ö adjacent to digits/words)', () => {
+    // In JS \b, 'ş', 'ı', and 'ç' are treated as non-word (\W), causing false boundaries!
+    expect(extractMinYearsExperience('maaş5+ yıl ek ödeme')).toBeNull();
+    expect(extractMinYearsExperience('kayıtlı5 yıllık deneyim')).toBeNull();
+    expect(extractMinYearsExperience('En az 5 yıllıkçalışma')).toBeNull();
+    expect(
+      extractMinYearsExperience('İlan özeti: (En az 5 yıllık deneyim, TypeScript)')
+    ).toBe(5);
+  });
+});
