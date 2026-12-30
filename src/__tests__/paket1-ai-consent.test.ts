@@ -109,12 +109,16 @@ describe('Paket 1.3 — allowAiProcessing consent blocks external AI calls acros
     const resFalse = await prioritizeJobPosting('Junior React TypeScript developer.', {
       allowAiProcessing: false,
     });
-    expect(resFalse.isDemo).toBe(true);
-    expect(resFalse.provider).toBe('demo');
+    expect(resFalse).toMatchObject({
+      ok: true,
+      data: { isDemo: true, provider: 'demo' },
+    });
 
     const resOmitted = await prioritizeJobPosting('Junior React TypeScript developer.');
-    expect(resOmitted.isDemo).toBe(true);
-    expect(resOmitted.provider).toBe('demo');
+    expect(resOmitted).toMatchObject({
+      ok: true,
+      data: { isDemo: true, provider: 'demo' },
+    });
 
     expect(aiModule.generateObject).not.toHaveBeenCalled();
   });
@@ -133,12 +137,16 @@ describe('Paket 1.3 — allowAiProcessing consent blocks external AI calls acros
       ...base,
       allowAiProcessing: false,
     });
-    expect(resFalse.isDemo).toBe(true);
-    expect(resFalse.provider).toBe('demo');
+    expect(resFalse).toMatchObject({
+      ok: true,
+      data: { isDemo: true, provider: 'demo' },
+    });
 
     const resOmitted = await createCoverLetterAction(base);
-    expect(resOmitted.isDemo).toBe(true);
-    expect(resOmitted.provider).toBe('demo');
+    expect(resOmitted).toMatchObject({
+      ok: true,
+      data: { isDemo: true, provider: 'demo' },
+    });
 
     expect(aiModule.generateObject).not.toHaveBeenCalled();
   });
@@ -150,15 +158,19 @@ describe('Paket 1.3 — allowAiProcessing consent blocks external AI calls acros
       jobDescription: 'React and TypeScript',
       allowAiProcessing: false,
     });
-    expect(startFalse.isDemo).toBe(true);
-    expect(startFalse.provider).toBe('demo');
+    expect(startFalse).toMatchObject({
+      ok: true,
+      data: { isDemo: true, provider: 'demo' },
+    });
 
     const startOmitted = await startInterviewSessionAction({
       targetRole: 'Frontend Engineer',
       jobDescription: 'React and TypeScript',
     });
-    expect(startOmitted.isDemo).toBe(true);
-    expect(startOmitted.provider).toBe('demo');
+    expect(startOmitted).toMatchObject({
+      ok: true,
+      data: { isDemo: true, provider: 'demo' },
+    });
 
     const evalBase = {
       question: 'Explain React state management trade-offs.',
@@ -173,12 +185,16 @@ describe('Paket 1.3 — allowAiProcessing consent blocks external AI calls acros
       ...evalBase,
       allowAiProcessing: false,
     });
-    expect(evalFalse.isDemo).toBe(true);
-    expect(evalFalse.provider).toBe('demo');
+    expect(evalFalse).toMatchObject({
+      ok: true,
+      data: { isDemo: true, provider: 'demo' },
+    });
 
     const evalOmitted = await evaluateInterviewAnswerAction(evalBase);
-    expect(evalOmitted.isDemo).toBe(true);
-    expect(evalOmitted.provider).toBe('demo');
+    expect(evalOmitted).toMatchObject({
+      ok: true,
+      data: { isDemo: true, provider: 'demo' },
+    });
 
     expect(aiModule.generateObject).not.toHaveBeenCalled();
   });
@@ -198,12 +214,16 @@ describe('Paket 1.3 — allowAiProcessing consent blocks external AI calls acros
       ...base,
       allowAiProcessing: false,
     });
-    expect(resFalse.isDemo).toBe(true);
-    expect(resFalse.provider).toBe('demo');
+    expect(resFalse).toMatchObject({
+      ok: true,
+      data: { isDemo: true, provider: 'demo' },
+    });
 
     const resOmitted = await analyzeLinkedInAction(base);
-    expect(resOmitted.isDemo).toBe(true);
-    expect(resOmitted.provider).toBe('demo');
+    expect(resOmitted).toMatchObject({
+      ok: true,
+      data: { isDemo: true, provider: 'demo' },
+    });
 
     expect(aiModule.generateObject).not.toHaveBeenCalled();
   });

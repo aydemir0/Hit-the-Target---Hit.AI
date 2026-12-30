@@ -103,12 +103,19 @@ export default function InterviewPage() {
         ...validationPayload,
         candidate: customProfile,
       });
-      setQuestions(res.questions);
+      if (!res.ok) {
+        setError(res.message);
+        return;
+      }
+      const data = res.data;
+      setQuestions(data.questions);
       setActiveIndex(0);
       setAnswers({});
       setEvaluations({});
       setSessionModeLabel(
-        res.isDemo ? 'Deterministic Rubric Engine (Demo Mode)' : `Live AI (${res.provider})`
+        data.isDemo
+          ? 'Deterministic Rubric Engine (Demo Mode)'
+          : `Live AI (${data.provider})`
       );
     } catch (err) {
       setError(
@@ -135,10 +142,14 @@ export default function InterviewPage() {
         candidate: DEMO_FIXTURE_PROFILE,
         allowAiProcessing: false,
       });
+      if (!res.ok) {
+        setError(res.message);
+        return;
+      }
       if (!targetRole.trim()) {
         setTargetRole(sampleRole);
       }
-      setQuestions(res.questions);
+      setQuestions(res.data.questions);
       setActiveIndex(0);
       setAnswers({});
       setEvaluations({});
@@ -185,7 +196,12 @@ export default function InterviewPage() {
 
     setIsEvaluating(true);
     try {
-      const evalResult = await evaluateInterviewAnswerAction(payload);
+      const res = await evaluateInterviewAnswerAction(payload);
+      if (!res.ok) {
+        setError(res.message);
+        return;
+      }
+      const evalResult = res.data;
 
       const nextEvaluations = {
         ...evaluations,

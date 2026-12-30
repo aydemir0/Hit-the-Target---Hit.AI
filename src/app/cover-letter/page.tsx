@@ -72,7 +72,7 @@ export default function CoverLetterPage() {
     setIsLoading(true);
     try {
       const ragChunks = retrieveRagEvidence(jobDescription, 3);
-      const generated = await createCoverLetterAction({
+      const res = await createCoverLetterAction({
         companyName: companyName.trim(),
         jobTitle: jobTitle.trim(),
         jobDescription: jobDescription.trim(),
@@ -83,6 +83,12 @@ export default function CoverLetterPage() {
         allowAiProcessing: account.allowAiProcessing,
       });
 
+      if (!res.ok) {
+        setError(res.message);
+        return;
+      }
+
+      const generated = res.data;
       setResult(generated);
       setIsSampleOutput(false);
       setEditableText(generated.coverLetter);
@@ -118,7 +124,7 @@ export default function CoverLetterPage() {
 
     setIsLoading(true);
     try {
-      const generated = await createCoverLetterAction({
+      const res = await createCoverLetterAction({
         companyName: sampleCompany,
         jobTitle: sampleRole,
         jobDescription: sampleJd,
@@ -129,6 +135,12 @@ export default function CoverLetterPage() {
         allowAiProcessing: false,
       });
 
+      if (!res.ok) {
+        setError(res.message);
+        return;
+      }
+
+      const generated = res.data;
       setResult(generated);
       setIsSampleOutput(true);
       setEditableText(generated.coverLetter);

@@ -43,13 +43,19 @@ export default function PrioritizePage() {
         allowAiProcessing: account.allowAiProcessing,
       });
 
-      setResult(res);
+      if (!res.ok) {
+        setError(res.message);
+        return;
+      }
+
+      const data = res.data;
+      setResult(data);
       recordSavedAnalysis({
         analysisType: 'prioritize',
         title: `${roleHint.trim() || 'Job Opportunity'}${companyHint.trim() ? ` @ ${companyHint.trim()}` : ''}`,
-        provider: res.provider || 'demo',
-        isDemo: Boolean(res.isDemo),
-        prioritization: res,
+        provider: data.provider || 'demo',
+        isDemo: Boolean(data.isDemo),
+        prioritization: data,
         payload: { jobDescription: jobDescription.slice(0, 500) },
       });
     } catch (err: unknown) {

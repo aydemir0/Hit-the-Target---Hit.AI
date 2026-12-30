@@ -161,14 +161,19 @@ export default function LinkedInPage() {
         ...validationPayload,
         candidate: customProfile,
       });
-      setResult(res);
+      if (!res.ok) {
+        setError(res.message);
+        return;
+      }
+      const data = res.data;
+      setResult(data);
       setIsSampleOutput(false);
       recordSavedAnalysis({
         analysisType: 'linkedin',
         title: `LinkedIn Audit — ${targetRole}`,
-        provider: res.provider,
-        isDemo: res.isDemo,
-        payload: { suggestedHeadline: res.suggestedHeadline },
+        provider: data.provider,
+        isDemo: data.isDemo,
+        payload: { suggestedHeadline: data.suggestedHeadline },
       });
     } catch (err) {
       setError(
@@ -197,7 +202,11 @@ export default function LinkedInPage() {
         candidate: DEMO_FIXTURE_PROFILE,
         allowAiProcessing: false,
       });
-      setResult(res);
+      if (!res.ok) {
+        setError(res.message);
+        return;
+      }
+      setResult(res.data);
       setIsSampleOutput(true);
     } catch (err) {
       setError(

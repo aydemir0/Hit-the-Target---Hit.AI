@@ -36,7 +36,10 @@ describe('Pre-Paket-2 fixes — targetRole limits, LinkedIn prefill bounds, read
       count: 2,
       allowAiProcessing: false,
     });
-    expect(startRes.questions.length).toBe(2);
+    expect(startRes.ok).toBe(true);
+    if (startRes.ok) {
+      expect(startRes.data.questions.length).toBe(2);
+    }
 
     const evalRes = await evaluateInterviewAnswerAction({
       question: 'Describe how you design idempotent APIs in TypeScript and PostgreSQL.',
@@ -47,7 +50,10 @@ describe('Pre-Paket-2 fixes — targetRole limits, LinkedIn prefill bounds, read
       targetRole: role155,
       allowAiProcessing: false,
     });
-    expect(evalRes.overallScoreOutOf20).toBeGreaterThan(0);
+    expect(evalRes.ok).toBe(true);
+    if (evalRes.ok) {
+      expect(evalRes.data.overallScoreOutOf20).toBeGreaterThan(0);
+    }
 
     const linkedInRes = await analyzeLinkedInAction({
       targetRole: role160,
@@ -58,38 +64,47 @@ describe('Pre-Paket-2 fixes — targetRole limits, LinkedIn prefill bounds, read
       projectsText: 'Hit.AI: Built deterministic career evaluation pipeline.',
       allowAiProcessing: false,
     });
-    expect(linkedInRes.suggestedHeadline.length).toBeGreaterThan(0);
+    expect(linkedInRes.ok).toBe(true);
+    if (linkedInRes.ok) {
+      expect(linkedInRes.data.suggestedHeadline.length).toBeGreaterThan(0);
+    }
 
     const role165 = 'R'.repeat(165);
-    await expect(
-      startInterviewSessionAction({
-        targetRole: role165,
-        allowAiProcessing: false,
-      })
-    ).rejects.toThrow(/Target Role.*160/i);
+    const badStart = await startInterviewSessionAction({
+      targetRole: role165,
+      allowAiProcessing: false,
+    });
+    expect(badStart).toMatchObject({ ok: false, code: 'VALIDATION_ERROR' });
+    if (!badStart.ok) {
+      expect(badStart.message).toMatch(/Target Role.*160/i);
+    }
 
-    await expect(
-      evaluateInterviewAnswerAction({
-        question: 'Explain event-driven architecture trade-offs.',
-        category: 'technical',
-        focusSkill: 'Architecture',
-        candidateAnswer: 'We decoupled services with durable queues and outbox tables.',
-        targetRole: role165,
-        allowAiProcessing: false,
-      })
-    ).rejects.toThrow(/Target Role.*160/i);
+    const badEval = await evaluateInterviewAnswerAction({
+      question: 'Explain event-driven architecture trade-offs.',
+      category: 'technical',
+      focusSkill: 'Architecture',
+      candidateAnswer: 'We decoupled services with durable queues and outbox tables.',
+      targetRole: role165,
+      allowAiProcessing: false,
+    });
+    expect(badEval).toMatchObject({ ok: false, code: 'VALIDATION_ERROR' });
+    if (!badEval.ok) {
+      expect(badEval.message).toMatch(/Target Role.*160/i);
+    }
 
-    await expect(
-      analyzeLinkedInAction({
-        targetRole: role165,
-        headline: 'Engineer',
-        summary: 'Summary text',
-        experienceText: '',
-        skillsText: 'TypeScript',
-        projectsText: '',
-        allowAiProcessing: false,
-      })
-    ).rejects.toThrow(/Target Role.*160/i);
+    const badLinkedIn = await analyzeLinkedInAction({
+      targetRole: role165,
+      headline: 'Engineer',
+      summary: 'Summary text',
+      experienceText: '',
+      skillsText: 'TypeScript',
+      projectsText: '',
+      allowAiProcessing: false,
+    });
+    expect(badLinkedIn).toMatchObject({ ok: false, code: 'VALIDATION_ERROR' });
+    if (!badLinkedIn.ok) {
+      expect(badLinkedIn.message).toMatch(/Target Role.*160/i);
+    }
   });
 
   test('2. LinkedIn page fits auto-filled projectsText (<=6,000) and skillsText (<=3,000) to server limits, notifies the user, succeeds on submit, and leaves saved profile untouched', async () => {

@@ -179,7 +179,10 @@ ${longDegree} — ${longInstitution} (2018 - 2022 Honors Program Extended Track 
         allowAiProcessing: false,
       }
     );
-    expect(['Apply', 'Maybe', 'Skip']).toContain(result.recommendation);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(['Apply', 'Maybe', 'Skip']).toContain(result.data.recommendation);
+    }
   });
 
   test('5. Unrelated workspace writes (e.g. adding a job application) never shorten a legacy over-limit profile in localStorage, and surface explicit warnings', () => {
