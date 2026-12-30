@@ -2,8 +2,12 @@ import mammoth from 'mammoth';
 import { extractText } from 'unpdf';
 import type { ResumeSourceType } from '@/types';
 
-export const MAX_RESUME_FILE_BYTES = 5 * 1024 * 1024; // 5 MB
-export const MAX_RESUME_TEXT_CHARS = 60_000;
+import {
+  MAX_RESUME_FILE_BYTES,
+  MAX_RESUME_TEXT_CHARS,
+} from './constants';
+
+export { MAX_RESUME_FILE_BYTES, MAX_RESUME_TEXT_CHARS };
 
 export class ResumeValidationError extends Error {
   constructor(message: string) {
@@ -80,7 +84,7 @@ export async function parseResumeDocument(
     }
     if (input.fileBytes.byteLength > MAX_RESUME_FILE_BYTES) {
       throw new ResumeValidationError(
-        'Uploaded resume file exceeds the 5 MB security size limit.'
+        'Uploaded resume file exceeds the 4 MB security size limit.'
       );
     }
 
