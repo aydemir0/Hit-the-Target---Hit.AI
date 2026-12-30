@@ -8,6 +8,7 @@ import {
   candidateProfileInputSchema,
   formatCandidateProfileValidationError,
 } from '@/lib/ai/candidate-input-schema';
+import { MAX_RESUME_FILE_BYTES } from '@/lib/cv/constants';
 import type { ResumeSourceType } from '@/types';
 
 interface EditableExperienceRow {
@@ -290,6 +291,13 @@ export default function ProfileIntelligencePage() {
       return;
     }
 
+    if (selectedFile && selectedFile.size > MAX_RESUME_FILE_BYTES) {
+      setParseError(
+        'Selected resume file exceeds the 4 MB upload limit. Please compress your PDF/DOCX or paste your CV text below.'
+      );
+      return;
+    }
+
     setIsParsing(true);
     try {
       const formData = new FormData();
@@ -484,6 +492,13 @@ export default function ProfileIntelligencePage() {
         extractedProfile: updatedProfile,
         approveAndActivate: true,
       });
+      if (!created) {
+        setStatusBanner(null);
+        setParseError(
+          'Could not save profile to browser storage (storage quota full or blocked). Export a backup or free browser storage and retry.'
+        );
+        return;
+      }
       setVersionLabel('');
       setPendingRawText('');
       setTruncationWarnings([]);
@@ -494,7 +509,14 @@ export default function ProfileIntelligencePage() {
         }`
       );
     } else {
-      saveCandidateProfile(updatedProfile);
+      const saved = saveCandidateProfile(updatedProfile);
+      if (!saved) {
+        setStatusBanner(null);
+        setParseError(
+          'Could not save profile to browser storage (storage quota full or blocked). Export a backup or free browser storage and retry.'
+        );
+        return;
+      }
       setTruncationWarnings([]);
       setDraft(null);
       setStatusBanner('Candidate profile saved and activated.');
@@ -575,7 +597,7 @@ export default function ProfileIntelligencePage() {
               1. Import Resume Document
             </h2>
             <p className="text-xs text-muted-foreground mt-1">
-              Supports PDF (.pdf), Word (.docx), or pasted text (max 5 MB, validated by file signature).
+              Supports PDF (.pdf), Word (.docx), or pasted text (max 4 MB, validated by file signature).
             </p>
           </div>
 
@@ -591,7 +613,18 @@ export default function ProfileIntelligencePage() {
                 id="cv-file-upload"
                 type="file"
                 accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
-                onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
+                onChange={(e) => {
+                  const file = e.target.files?.[0] ?? null;
+                  setSelectedFile(file);
+                  if (file && file.size > MAX_RESUME_FILE_BYTES) {
+                    setStatusBanner(null);
+                    setParseError(
+                      'Selected resume file exceeds the 4 MB upload limit. Please compress your PDF/DOCX or paste your CV text below.'
+                    );
+                  } else if (parseError) {
+                    setParseError(null);
+                  }
+                }}
                 className="w-full text-sm text-foreground file:mr-3 file:px-3 file:py-1.5 file:rounded-md file:border file:border-border file:bg-muted file:text-foreground file:text-xs file:font-medium"
               />
             </div>

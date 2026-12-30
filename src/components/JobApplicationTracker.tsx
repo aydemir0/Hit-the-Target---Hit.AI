@@ -33,7 +33,15 @@ export function JobApplicationTracker() {
       id: crypto.randomUUID(),
       updatedAt: new Date().toISOString(),
     };
-    setApplications((prev) => [application, ...prev]);
+    const saved = setApplications((prev) => [application, ...prev]);
+    if (!saved) {
+      setFeedbackBanner(null);
+      setImportError(
+        'Could not save application to browser storage (quota exceeded or storage blocked).'
+      );
+      return;
+    }
+    setImportError(null);
     setFeedbackBanner(
       `Added ${application.jobTitle} at ${application.companyName}.`
     );
@@ -43,13 +51,21 @@ export function JobApplicationTracker() {
     id: string,
     patch: Omit<JobApplication, 'id'>
   ) => {
-    setApplications((prev) =>
+    const saved = setApplications((prev) =>
       prev.map((app) =>
         app.id === id
           ? { ...app, ...patch, id, updatedAt: new Date().toISOString() }
           : app
       )
     );
+    if (!saved) {
+      setFeedbackBanner(null);
+      setImportError(
+        'Could not save application changes to browser storage (quota exceeded or storage blocked).'
+      );
+      return;
+    }
+    setImportError(null);
     setEditingApp(null);
     setFeedbackBanner('Application updated.');
   };

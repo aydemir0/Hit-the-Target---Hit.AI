@@ -862,6 +862,32 @@ export function buildCareerDevelopmentPlan(params: {
       ? missingAdjacentSkills.slice(1, 3)
       : ['Testing', 'CI/CD'];
 
+  const phase1Skills = Array.from(
+    new Set(
+      phase1Targets.length > 0
+        ? phase1Targets
+        : selectedTrack.coreSkills.slice(0, 2)
+    )
+  );
+  const phase2Skills = Array.from(
+    new Set(
+      phase2Targets.length > 0 ? phase2Targets : ['Docker', 'Playwright']
+    )
+  );
+  const phase3Skills = Array.from(new Set(phase3Targets));
+
+  const slugifyMilestonePart = (value: string): string =>
+    value
+      .toLowerCase()
+      .replace(/\+/g, '-plus-')
+      .replace(/#/g, '-sharp-')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'skill';
+
+  const trackSlug = slugifyMilestonePart(selectedTrack.id);
+  const buildMilestoneId = (phaseKey: 'p1' | 'p2' | 'p3', skill: string) =>
+    `m-${trackSlug}-${phaseKey}-${slugifyMilestonePart(skill)}`;
+
   const roadmapPhases: CareerDevelopmentPlan['roadmapPhases'] = [
     {
       id: 'phase-1-foundations',
@@ -870,34 +896,30 @@ export function buildCareerDevelopmentPlan(params: {
         phase1Targets.length > 0
           ? `Build hands-on proficiency in ${phase1Targets.join(' and ')} required by ${selectedTrack.title} postings.`
           : `Consolidate and document your core ${selectedTrack.title} fundamentals.`,
-      milestones: (phase1Targets.length > 0 ? phase1Targets : selectedTrack.coreSkills.slice(0, 2)).map(
-        (skill, i) => ({
-          id: `m-p1-${i}`,
-          skillTarget: skill,
-          label: `Implement a focused module demonstrating ${skill} with automated unit tests.`,
-        })
-      ),
+      milestones: phase1Skills.map((skill) => ({
+        id: buildMilestoneId('p1', skill),
+        skillTarget: skill,
+        label: `Implement a focused module demonstrating ${skill} with automated unit tests.`,
+      })),
     },
     {
       id: 'phase-2-portfolio',
       phaseTitle: 'Phase 2 — Verifiable Portfolio & Integration Evidence',
       objective:
         'Translate isolated skills into an end-to-end repository with clear architectural documentation.',
-      milestones: (phase2Targets.length > 0 ? phase2Targets : ['Docker', 'Playwright']).map(
-        (skill, i) => ({
-          id: `m-p2-${i}`,
-          skillTarget: skill,
-          label: `Integrate ${skill} into an existing portfolio project and document design trade-offs in README.`,
-        })
-      ),
+      milestones: phase2Skills.map((skill) => ({
+        id: buildMilestoneId('p2', skill),
+        skillTarget: skill,
+        label: `Integrate ${skill} into an existing portfolio project and document design trade-offs in README.`,
+      })),
     },
     {
       id: 'phase-3-production',
       phaseTitle: 'Phase 3 — Production Quality, Security & Interview Readiness',
       objective:
         'Demonstrate production engineering rigor across security validation, CI checks, and technical communication.',
-      milestones: phase3Targets.map((skill, i) => ({
-        id: `m-p3-${i}`,
+      milestones: phase3Skills.map((skill) => ({
+        id: buildMilestoneId('p3', skill),
         skillTarget: skill,
         label: `Verify ${skill} workflow in CI and practice explaining the architecture in the Interview Simulator.`,
       })),

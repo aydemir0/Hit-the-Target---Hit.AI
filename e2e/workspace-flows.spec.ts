@@ -78,6 +78,17 @@ test.describe('Phase 9 — Responsive Layouts, WCAG Accessibility & End-to-End W
         `Accessibility violations found on ${route}`
       ).toEqual([]);
     }
+
+    // Verify app-wide 404 not-found screen and WCAG 2.1 AA compliance
+    const missingRes = await page.goto('/non-existent-workspace-route');
+    expect(missingRes?.status()).toBe(404);
+    await expect(
+      page.getByRole('heading', { name: /Page not found/i })
+    ).toBeVisible();
+    const notFoundScan = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+      .analyze();
+    expect(notFoundScan.violations).toEqual([]);
   });
 
   test('CV ingestion -> RAG retrieval -> Evidence Prioritizer -> Job Tracker -> Account Isolation end-to-end workflow', async ({

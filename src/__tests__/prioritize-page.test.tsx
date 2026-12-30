@@ -32,7 +32,10 @@ describe('PrioritizePage UI', () => {
       nextActions: ['Update resume']
     };
     
-    vi.mocked(actions.prioritizeJobPosting).mockResolvedValueOnce(mockResult);
+    vi.mocked(actions.prioritizeJobPosting).mockResolvedValueOnce({
+      ok: true,
+      data: mockResult,
+    });
 
     render(<PrioritizePage />);
     const textarea = screen.getByPlaceholderText('Paste job posting here...');
@@ -54,7 +57,11 @@ describe('PrioritizePage UI', () => {
   });
 
   test('error state offers retry', async () => {
-    vi.mocked(actions.prioritizeJobPosting).mockRejectedValueOnce(new Error('API failed'));
+    vi.mocked(actions.prioritizeJobPosting).mockResolvedValueOnce({
+      ok: false,
+      code: 'RATE_LIMITED',
+      message: 'API failed',
+    });
 
     render(<PrioritizePage />);
     const textarea = screen.getByPlaceholderText('Paste job posting here...');

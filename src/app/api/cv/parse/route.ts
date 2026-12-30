@@ -37,25 +37,32 @@ export async function POST(req: Request) {
       const uploaded = formData.get('file');
       const pasted = formData.get('rawText');
 
-      if (uploaded && uploaded instanceof File) {
-        if (uploaded.size > MAX_RESUME_FILE_BYTES) {
+      const isUploadedFile =
+        typeof uploaded === 'object' &&
+        uploaded !== null &&
+        typeof (uploaded as Blob).size === 'number' &&
+        typeof (uploaded as Blob).arrayBuffer === 'function';
+
+      if (isUploadedFile) {
+        const uploadedBlob = uploaded as File;
+        if (uploadedBlob.size > MAX_RESUME_FILE_BYTES) {
           return NextResponse.json(
-            { error: 'Uploaded resume exceeds 5 MB limit.', correlationId },
+            { error: 'Uploaded resume exceeds 4 MB limit.', correlationId },
             { status: 413, headers: { 'x-correlation-id': correlationId } }
           );
         }
-        fileName = uploaded.name;
-        const lowerName = uploaded.name.toLowerCase();
-        if (lowerName.endsWith('.pdf') || uploaded.type === 'application/pdf') {
+        fileName = uploadedBlob.name || 'resume';
+        const lowerName = fileName.toLowerCase();
+        if (lowerName.endsWith('.pdf') || uploadedBlob.type === 'application/pdf') {
           sourceType = 'pdf';
         } else if (
           lowerName.endsWith('.docx') ||
-          uploaded.type.includes('officedocument.wordprocessingml.document')
+          uploadedBlob.type.includes('officedocument.wordprocessingml.document')
         ) {
           sourceType = 'docx';
-        } else if (lowerName.endsWith('.txt') || uploaded.type === 'text/plain') {
+        } else if (lowerName.endsWith('.txt') || uploadedBlob.type === 'text/plain') {
           sourceType = 'text';
-          rawText = await uploaded.text();
+          rawText = await uploadedBlob.text();
         } else {
           return NextResponse.json(
             {
@@ -67,7 +74,7 @@ export async function POST(req: Request) {
         }
 
         if (sourceType !== 'text') {
-          const ab = await uploaded.arrayBuffer();
+          const ab = await uploadedBlob.arrayBuffer();
           fileBytes = new Uint8Array(ab);
         }
       } else if (typeof pasted === 'string') {

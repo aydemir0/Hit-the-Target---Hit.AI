@@ -28,8 +28,16 @@ describe('Route/Agent Behavior', () => {
   });
 
   test('empty job posting rejected', async () => {
-    await expect(prioritizeJobPosting('')).rejects.toThrow('Job description is required.');
-    await expect(prioritizeJobPosting('   ')).rejects.toThrow('Job description is required.');
+    await expect(prioritizeJobPosting('')).resolves.toEqual({
+      ok: false,
+      code: 'VALIDATION_ERROR',
+      message: 'Job description is required.',
+    });
+    await expect(prioritizeJobPosting('   ')).resolves.toEqual({
+      ok: false,
+      code: 'VALIDATION_ERROR',
+      message: 'Job description is required.',
+    });
   });
 
   test('tools are available to real provider, no external network calls', async () => {
@@ -37,8 +45,11 @@ describe('Route/Agent Behavior', () => {
     const result = await prioritizeJobPosting('Valid job posting with React and Next.js', {
       allowAiProcessing: true,
     });
-    expect(result.recommendation).toBe('Apply');
-    expect(result.reason).toBe('Mocked reason');
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.data.recommendation).toBe('Apply');
+      expect(result.data.reason).toBe('Mocked reason');
+    }
     expect(aiModule.generateObject).toHaveBeenCalled();
   });
 });

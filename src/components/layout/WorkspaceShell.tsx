@@ -68,14 +68,23 @@ export function WorkspaceShell({
   const [mobileOpen, setMobileOpen] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     if (typeof window === 'undefined') return 'light';
-    const saved = window.localStorage.getItem('hitai_theme');
-    if (saved === 'dark' || saved === 'light') return saved;
+    try {
+      const saved = window.localStorage.getItem('hitai_theme');
+      if (saved === 'dark' || saved === 'light') return saved;
+    } catch {
+      // Ignore blocked browser storage when reading theme preference
+    }
     return window.matchMedia?.('(prefers-color-scheme: dark)').matches
       ? 'dark'
       : 'light';
   });
-  const { account, isUsingDemoFixture, profileNormalizationWarnings } =
-    useWorkspaceStore();
+  const {
+    account,
+    isUsingDemoFixture,
+    profileNormalizationWarnings,
+    storageError,
+    clearStorageError,
+  } = useWorkspaceStore();
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -98,7 +107,11 @@ export function WorkspaceShell({
     const next = theme === 'light' ? 'dark' : 'light';
     setTheme(next);
     if (typeof window !== 'undefined') {
-      window.localStorage.setItem('hitai_theme', next);
+      try {
+        window.localStorage.setItem('hitai_theme', next);
+      } catch {
+        // Theme still toggles in memory when localStorage is full or blocked
+      }
     }
   };
 
@@ -296,6 +309,23 @@ export function WorkspaceShell({
             <p className="text-muted-foreground">
               AI tools temporarily use a schema-fitted copy ({profileNormalizationWarnings.join(' ')}) until you review and save your profile.
             </p>
+          </div>
+        )}
+
+        {storageError && (
+          <div
+            role="alert"
+            data-testid="workspace-storage-error-banner"
+            className="mx-4 sm:mx-6 mt-4 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-xs text-destructive flex flex-wrap items-start justify-between gap-3"
+          >
+            <p className="font-medium leading-relaxed">{storageError}</p>
+            <button
+              type="button"
+              onClick={clearStorageError}
+              className="shrink-0 font-semibold underline underline-offset-2 hover:opacity-80"
+            >
+              Dismiss
+            </button>
           </div>
         )}
 

@@ -20,6 +20,7 @@ import type {
 
 export const LEGACY_APPLICATIONS_KEY = 'hitai_job_applications';
 export const LEGACY_APPLICATIONS_OWNER_KEY = 'hitai_legacy_applications_owner_v2';
+export const CORRUPT_STORAGE_BACKUP_PREFIX = 'hitai_corrupt_backup_';
 const ACTIVE_ACCOUNT_KEY = 'hitai_active_account_v2';
 const ACCOUNTS_REGISTRY_KEY = 'hitai_accounts_registry_v2';
 
@@ -87,11 +88,210 @@ const EMPTY_USER_DATA: UserWorkspaceData = {
 };
 
 const listeners = new Set<() => void>();
+let lastStorageError: string | null = null;
+let lastStorageErrorKind: 'write' | 'corrupt' | null = null;
+let storageHadItemsWhenErrorRecorded = false;
+const dismissedCorruptNotices = new Set<string>();
 
 function emitWorkspaceChange() {
   for (const listener of listeners) {
     listener();
   }
+}
+
+function safeStorageLength(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    return window.localStorage.length;
+  } catch {
+    return 0;
+  }
+}
+
+function safeGetStorageItem(key: string): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeRemoveStorageItem(key: string): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    window.localStorage.removeItem(key);
+    return true;
+  } catch (err) {
+    recordStorageWriteFailure(err);
+    emitWorkspaceChange();
+    return false;
+  }
+}
+
+function isQuotaExceededError(err: unknown): boolean {
+  if (typeof DOMException !== 'undefined' && err instanceof DOMException) {
+    if (
+      err.name === 'QuotaExceededError' ||
+      err.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+      err.code === 22 ||
+      err.code === 1014
+    ) {
+      return true;
+    }
+  }
+  if (err instanceof Error) {
+    return /quota|exceeded|full/i.test(`${err.name} ${err.message}`);
+  }
+  return false;
+}
+
+function describeStorageWriteError(err: unknown): string {
+  if (isQuotaExceededError(err)) {
+    return 'Browser storage is full (localStorage quota exceeded). Your latest changes could not be saved — export a backup in Account & Privacy or remove older resume versions to free space.';
+  }
+  return 'Browser storage is blocked or unavailable in this browser context. Your latest changes could not be saved.';
+}
+
+function recordStorageWriteFailure(err: unknown): string {
+  const message = describeStorageWriteError(err);
+  lastStorageError = message;
+  lastStorageErrorKind = 'write';
+  storageHadItemsWhenErrorRecorded = safeStorageLength() > 0;
+  return message;
+}
+
+function isExpectedJsonShapeValid(key: string, rawValue: string): boolean {
+  if (!rawValue) return true;
+  try {
+    const parsed: unknown = JSON.parse(rawValue);
+    if (
+      key === ACCOUNTS_REGISTRY_KEY ||
+      key === LEGACY_APPLICATIONS_KEY
+    ) {
+      return Array.isArray(parsed);
+    }
+    if (
+      key === ACTIVE_ACCOUNT_KEY ||
+      key.startsWith('hitai_tenant_')
+    ) {
+      return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function backupCorruptStoragePayload(
+  key: string,
+  rawValue: string
+): { ok: boolean; backupKey?: string } {
+  if (typeof window === 'undefined' || !rawValue) {
+    return { ok: true };
+  }
+
+  const noticeSignature = `${key}::${rawValue}`;
+  const primaryBackupKey = `${CORRUPT_STORAGE_BACKUP_PREFIX}${key}`;
+  const existingPrimary = safeGetStorageItem(primaryBackupKey);
+
+  if (existingPrimary === rawValue) {
+    if (!dismissedCorruptNotices.has(noticeSignature) && !lastStorageError) {
+      lastStorageError = `Corrupted workspace data was detected in "${key}". A verbatim backup copy was preserved under "${primaryBackupKey}" before loading a clean state.`;
+      lastStorageErrorKind = 'corrupt';
+      storageHadItemsWhenErrorRecorded = true;
+    }
+    return { ok: true, backupKey: primaryBackupKey };
+  }
+
+  const targetBackupKey =
+    existingPrimary === null
+      ? primaryBackupKey
+      : `${primaryBackupKey}_${Date.now()}`;
+
+  try {
+    window.localStorage.setItem(targetBackupKey, rawValue);
+    if (!dismissedCorruptNotices.has(noticeSignature)) {
+      lastStorageError = `Corrupted workspace data was detected in "${key}". A verbatim backup copy was preserved under "${targetBackupKey}" before loading a clean state.`;
+      lastStorageErrorKind = 'corrupt';
+      storageHadItemsWhenErrorRecorded = true;
+    }
+    return { ok: true, backupKey: targetBackupKey };
+  } catch (err) {
+    const reason = describeStorageWriteError(err);
+    lastStorageError = `Corrupted workspace data was detected in "${key}", and creating a backup copy failed: ${reason}`;
+    lastStorageErrorKind = 'write';
+    storageHadItemsWhenErrorRecorded = safeStorageLength() > 0;
+    return { ok: false };
+  }
+}
+
+function safeSetStorageItem(key: string, value: string): boolean {
+  if (typeof window === 'undefined') return false;
+
+  // Never overwrite corrupt JSON in place without backing up the raw payload first
+  const existingRaw = safeGetStorageItem(key);
+  if (existingRaw && !isExpectedJsonShapeValid(key, existingRaw)) {
+    const backup = backupCorruptStoragePayload(key, existingRaw);
+    if (!backup.ok) {
+      emitWorkspaceChange();
+      return false;
+    }
+  }
+
+  try {
+    window.localStorage.setItem(key, value);
+    if (lastStorageErrorKind === 'write') {
+      lastStorageError = null;
+      lastStorageErrorKind = null;
+    }
+    return true;
+  } catch (err) {
+    recordStorageWriteFailure(err);
+    emitWorkspaceChange();
+    return false;
+  }
+}
+
+export function clearWorkspaceStorageError() {
+  if (typeof window !== 'undefined') {
+    const rawAccount = safeGetStorageItem(ACTIVE_ACCOUNT_KEY) || '';
+    const rawRegistry = safeGetStorageItem(ACCOUNTS_REGISTRY_KEY) || '';
+    const rawLegacy = safeGetStorageItem(LEGACY_APPLICATIONS_KEY) || '';
+    if (rawAccount && !isExpectedJsonShapeValid(ACTIVE_ACCOUNT_KEY, rawAccount)) {
+      dismissedCorruptNotices.add(`${ACTIVE_ACCOUNT_KEY}::${rawAccount}`);
+    }
+    if (
+      rawRegistry &&
+      !isExpectedJsonShapeValid(ACCOUNTS_REGISTRY_KEY, rawRegistry)
+    ) {
+      dismissedCorruptNotices.add(`${ACCOUNTS_REGISTRY_KEY}::${rawRegistry}`);
+    }
+    if (
+      rawLegacy &&
+      !isExpectedJsonShapeValid(LEGACY_APPLICATIONS_KEY, rawLegacy)
+    ) {
+      dismissedCorruptNotices.add(`${LEGACY_APPLICATIONS_KEY}::${rawLegacy}`);
+    }
+    const len = safeStorageLength();
+    for (let i = 0; i < len; i++) {
+      try {
+        const k = window.localStorage.key(i);
+        if (k && k.startsWith('hitai_tenant_')) {
+          const v = safeGetStorageItem(k) || '';
+          if (v && !isExpectedJsonShapeValid(k, v)) {
+            dismissedCorruptNotices.add(`${k}::${v}`);
+          }
+        }
+      } catch {
+        // Ignore storage enumeration failure
+      }
+    }
+  }
+  lastStorageError = null;
+  lastStorageErrorKind = null;
+  storageHadItemsWhenErrorRecorded = false;
+  emitWorkspaceChange();
 }
 
 function subscribeWorkspace(listener: () => void) {
@@ -102,6 +302,12 @@ function subscribeWorkspace(listener: () => void) {
     return () => {
       listeners.delete(listener);
       window.removeEventListener('storage', onStorage);
+      if (listeners.size === 0 && safeStorageLength() === 0) {
+        lastStorageError = null;
+        lastStorageErrorKind = null;
+        storageHadItemsWhenErrorRecorded = false;
+        dismissedCorruptNotices.clear();
+      }
     };
   }
   return () => {
@@ -136,12 +342,18 @@ function collectOtherTenantApplications(
   candidateIds.delete(currentUserId);
 
   for (const otherId of candidateIds) {
-    const rawOther = window.localStorage.getItem(userStorageKey(otherId));
+    const otherKey = userStorageKey(otherId);
+    const rawOther = safeGetStorageItem(otherKey);
     if (!rawOther) continue;
     try {
-      const parsed = JSON.parse(rawOther) as Partial<UserWorkspaceData>;
-      if (Array.isArray(parsed.applications)) {
-        for (const app of parsed.applications) {
+      const parsed: unknown = JSON.parse(rawOther);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        backupCorruptStoragePayload(otherKey, rawOther);
+        continue;
+      }
+      const typed = parsed as Partial<UserWorkspaceData>;
+      if (Array.isArray(typed.applications)) {
+        for (const app of typed.applications) {
           if (app?.id) ids.add(app.id);
           if (app?.companyName && app?.jobTitle && app?.applicationDate) {
             fingerprints.add(buildApplicationFingerprint(app));
@@ -149,7 +361,7 @@ function collectOtherTenantApplications(
         }
       }
     } catch {
-      // Ignore malformed tenant entry
+      backupCorruptStoragePayload(otherKey, rawOther);
     }
   }
 
@@ -163,50 +375,99 @@ let cachedParsedSnapshot: {
   data: UserWorkspaceData;
   profileNormalization: ProfileNormalizationReport | null;
   legacyCount: number;
+  storageError: string | null;
 } = {
   account: DEFAULT_ACCOUNT,
   accounts: [DEFAULT_ACCOUNT],
   data: EMPTY_USER_DATA,
   profileNormalization: null,
   legacyCount: 0,
+  storageError: null,
 };
+
+function buildSnapshotComposite(parts: {
+  rawAccount: string;
+  rawRegistry: string;
+  rawUserData: string;
+  rawLegacy: string;
+  rawLegacyOwner: string;
+  storageError: string | null;
+}): string {
+  return `${parts.rawAccount}|||${parts.rawRegistry}|||${parts.rawUserData}|||${parts.rawLegacy}|||${parts.rawLegacyOwner}|||${parts.storageError ?? ''}`;
+}
 
 function readSnapshot() {
   if (typeof window === 'undefined') {
     return cachedParsedSnapshot;
   }
 
-  const rawAccount = window.localStorage.getItem(ACTIVE_ACCOUNT_KEY) || '';
-  const rawRegistry = window.localStorage.getItem(ACCOUNTS_REGISTRY_KEY) || '';
+  if (
+    lastStorageError &&
+    storageHadItemsWhenErrorRecorded &&
+    safeStorageLength() === 0
+  ) {
+    lastStorageError = null;
+    lastStorageErrorKind = null;
+    storageHadItemsWhenErrorRecorded = false;
+    dismissedCorruptNotices.clear();
+  }
+
+  const rawAccount = safeGetStorageItem(ACTIVE_ACCOUNT_KEY) || '';
+  const rawRegistry = safeGetStorageItem(ACCOUNTS_REGISTRY_KEY) || '';
 
   let account = DEFAULT_ACCOUNT;
   if (rawAccount) {
     try {
-      account = JSON.parse(rawAccount) as WorkspaceAccount;
+      const parsedAccount: unknown = JSON.parse(rawAccount);
+      if (
+        parsedAccount &&
+        typeof parsedAccount === 'object' &&
+        !Array.isArray(parsedAccount) &&
+        typeof (parsedAccount as Partial<WorkspaceAccount>).userId === 'string'
+      ) {
+        account = parsedAccount as WorkspaceAccount;
+      } else {
+        backupCorruptStoragePayload(ACTIVE_ACCOUNT_KEY, rawAccount);
+        account = DEFAULT_ACCOUNT;
+      }
     } catch {
+      backupCorruptStoragePayload(ACTIVE_ACCOUNT_KEY, rawAccount);
       account = DEFAULT_ACCOUNT;
     }
   }
 
-  const rawUserData =
-    window.localStorage.getItem(userStorageKey(account.userId)) || '';
-  const rawLegacy = window.localStorage.getItem(LEGACY_APPLICATIONS_KEY) || '';
+  const activeUserKey = userStorageKey(account.userId);
+  const rawUserData = safeGetStorageItem(activeUserKey) || '';
+  const rawLegacy = safeGetStorageItem(LEGACY_APPLICATIONS_KEY) || '';
   const rawLegacyOwner =
-    window.localStorage.getItem(LEGACY_APPLICATIONS_OWNER_KEY) || '';
-  const composite = `${rawAccount}|||${rawRegistry}|||${rawUserData}|||${rawLegacy}|||${rawLegacyOwner}`;
+    safeGetStorageItem(LEGACY_APPLICATIONS_OWNER_KEY) || '';
+  const initialComposite = buildSnapshotComposite({
+    rawAccount,
+    rawRegistry,
+    rawUserData,
+    rawLegacy,
+    rawLegacyOwner,
+    storageError: lastStorageError,
+  });
 
-  if (composite === cachedRawSnapshot) {
+  if (initialComposite === cachedRawSnapshot) {
     return cachedParsedSnapshot;
   }
 
   let accounts: WorkspaceAccount[] = [DEFAULT_ACCOUNT];
   if (rawRegistry) {
     try {
-      const parsed = JSON.parse(rawRegistry) as WorkspaceAccount[];
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        accounts = parsed;
+      const parsed: unknown = JSON.parse(rawRegistry);
+      if (Array.isArray(parsed)) {
+        if (parsed.length > 0) {
+          accounts = parsed as WorkspaceAccount[];
+        }
+      } else {
+        backupCorruptStoragePayload(ACCOUNTS_REGISTRY_KEY, rawRegistry);
+        accounts = [account];
       }
     } catch {
+      backupCorruptStoragePayload(ACCOUNTS_REGISTRY_KEY, rawRegistry);
       accounts = [account];
     }
   }
@@ -217,28 +478,39 @@ function readSnapshot() {
   let data: UserWorkspaceData = EMPTY_USER_DATA;
   if (rawUserData) {
     try {
-      const parsed = JSON.parse(rawUserData) as Partial<UserWorkspaceData>;
-      // Preserve raw stored `parsed.profile` verbatim in `data.profile` so unrelated writes
-      // (job applications, analyses, milestones, etc.) never silently truncate stored profile text.
-      data = {
-        profile:
-          parsed.profile && typeof parsed.profile === 'object'
-            ? parsed.profile
-            : null,
-        resumes: Array.isArray(parsed.resumes) ? parsed.resumes : [],
-        applications: Array.isArray(parsed.applications)
-          ? parsed.applications
-          : [],
-        analyses: Array.isArray(parsed.analyses) ? parsed.analyses : [],
-        interviewHistory: Array.isArray(parsed.interviewHistory)
-          ? parsed.interviewHistory
-          : [],
-        completedMilestones: Array.isArray(parsed.completedMilestones)
-          ? parsed.completedMilestones
-          : [],
-        legacyMigrated: Boolean(parsed.legacyMigrated),
-      };
+      const parsedRaw: unknown = JSON.parse(rawUserData);
+      if (
+        !parsedRaw ||
+        typeof parsedRaw !== 'object' ||
+        Array.isArray(parsedRaw)
+      ) {
+        backupCorruptStoragePayload(activeUserKey, rawUserData);
+        data = EMPTY_USER_DATA;
+      } else {
+        const parsed = parsedRaw as Partial<UserWorkspaceData>;
+        // Preserve raw stored `parsed.profile` verbatim in `data.profile` so unrelated writes
+        // (job applications, analyses, milestones, etc.) never silently truncate stored profile text.
+        data = {
+          profile:
+            parsed.profile && typeof parsed.profile === 'object'
+              ? parsed.profile
+              : null,
+          resumes: Array.isArray(parsed.resumes) ? parsed.resumes : [],
+          applications: Array.isArray(parsed.applications)
+            ? parsed.applications
+            : [],
+          analyses: Array.isArray(parsed.analyses) ? parsed.analyses : [],
+          interviewHistory: Array.isArray(parsed.interviewHistory)
+            ? parsed.interviewHistory
+            : [],
+          completedMilestones: Array.isArray(parsed.completedMilestones)
+            ? parsed.completedMilestones
+            : [],
+          legacyMigrated: Boolean(parsed.legacyMigrated),
+        };
+      }
     } catch {
+      backupCorruptStoragePayload(activeUserKey, rawUserData);
       data = EMPTY_USER_DATA;
     }
   }
@@ -250,7 +522,7 @@ function readSnapshot() {
   let legacyCount = 0;
   if (rawLegacy && (!rawLegacyOwner || rawLegacyOwner === account.userId)) {
     try {
-      const parsedLegacy = JSON.parse(rawLegacy);
+      const parsedLegacy: unknown = JSON.parse(rawLegacy);
       if (Array.isArray(parsedLegacy)) {
         const otherOwned = collectOtherTenantApplications(
           account.userId,
@@ -270,19 +542,30 @@ function readSnapshot() {
             )
           );
         }).length;
+      } else {
+        backupCorruptStoragePayload(LEGACY_APPLICATIONS_KEY, rawLegacy);
       }
     } catch {
+      backupCorruptStoragePayload(LEGACY_APPLICATIONS_KEY, rawLegacy);
       legacyCount = 0;
     }
   }
 
-  cachedRawSnapshot = composite;
+  cachedRawSnapshot = buildSnapshotComposite({
+    rawAccount,
+    rawRegistry,
+    rawUserData,
+    rawLegacy,
+    rawLegacyOwner,
+    storageError: lastStorageError,
+  });
   cachedParsedSnapshot = {
     account,
     accounts,
     data,
     profileNormalization,
     legacyCount,
+    storageError: lastStorageError,
   };
   return cachedParsedSnapshot;
 }
@@ -291,10 +574,13 @@ function getServerSnapshot() {
   return cachedParsedSnapshot;
 }
 
-function writeUserData(userId: string, next: UserWorkspaceData) {
-  if (typeof window === 'undefined') return;
-  window.localStorage.setItem(userStorageKey(userId), JSON.stringify(next));
-  emitWorkspaceChange();
+function writeUserData(userId: string, next: UserWorkspaceData): boolean {
+  if (typeof window === 'undefined') return false;
+  const ok = safeSetStorageItem(userStorageKey(userId), JSON.stringify(next));
+  if (ok) {
+    emitWorkspaceChange();
+  }
+  return ok;
 }
 
 export function useWorkspaceStore() {
@@ -304,8 +590,14 @@ export function useWorkspaceStore() {
     getServerSnapshot
   );
 
-  const { account, accounts, data, profileNormalization, legacyCount } =
-    snapshot;
+  const {
+    account,
+    accounts,
+    data,
+    profileNormalization,
+    legacyCount,
+    storageError,
+  } = snapshot;
   const normalizedCustomProfile = profileNormalization?.profile ?? null;
   const activeProfile: CandidateProfileInput =
     normalizedCustomProfile ?? DEMO_FIXTURE_PROFILE;
@@ -315,10 +607,14 @@ export function useWorkspaceStore() {
   const isProfileNormalizedForAi = Boolean(profileNormalization?.wasModified);
   const isProfileTruncatedForAi = Boolean(profileNormalization?.wasTruncated);
 
+  const clearStorageError = useCallback(() => {
+    clearWorkspaceStorageError();
+  }, []);
+
   const saveCandidateProfile = useCallback(
-    (profile: CandidateProfileInput) => {
+    (profile: CandidateProfileInput): boolean => {
       const current = readSnapshot().data;
-      writeUserData(account.userId, {
+      return writeUserData(account.userId, {
         ...current,
         profile: { ...profile, isDemoFixture: false },
       });
@@ -368,30 +664,30 @@ export function useWorkspaceStore() {
         createdAt: new Date().toISOString(),
       };
 
-      writeUserData(account.userId, {
+      const saved = writeUserData(account.userId, {
         ...current,
         profile: params.approveAndActivate
           ? { ...params.extractedProfile, isDemoFixture: false }
           : current.profile,
         resumes: [newRecord, ...updatedExisting],
       });
-      return newRecord;
+      return saved ? newRecord : null;
     },
     [account.userId]
   );
 
   const activateResumeVersion = useCallback(
-    (resumeId: string) => {
+    (resumeId: string): boolean => {
       const current = readSnapshot().data;
       const target = current.resumes.find((r) => r.id === resumeId);
-      if (!target || target.userId !== account.userId) return;
+      if (!target || target.userId !== account.userId) return false;
 
       const updated = current.resumes.map((r) => ({
         ...r,
         isActive: r.id === resumeId,
         reviewStatus: r.id === resumeId ? ('approved' as const) : r.reviewStatus,
       }));
-      writeUserData(account.userId, {
+      return writeUserData(account.userId, {
         ...current,
         profile: {
           ...target.extractedProfile,
@@ -430,11 +726,11 @@ export function useWorkspaceStore() {
       updater:
         | JobApplication[]
         | ((prev: JobApplication[]) => JobApplication[])
-    ) => {
+    ): boolean => {
       const current = readSnapshot().data;
       const nextApps =
         typeof updater === 'function' ? updater(current.applications) : updater;
-      writeUserData(account.userId, {
+      return writeUserData(account.userId, {
         ...current,
         applications: nextApps,
       });
@@ -446,21 +742,27 @@ export function useWorkspaceStore() {
     if (typeof window === 'undefined') {
       return { migratedCount: 0, skippedDuplicates: 0 };
     }
-    const existingOwner = window.localStorage.getItem(
-      LEGACY_APPLICATIONS_OWNER_KEY
-    );
+    const existingOwner = safeGetStorageItem(LEGACY_APPLICATIONS_OWNER_KEY);
     if (existingOwner && existingOwner !== account.userId) {
       return { migratedCount: 0, skippedDuplicates: 0 };
     }
 
-    const raw = window.localStorage.getItem(LEGACY_APPLICATIONS_KEY);
+    const raw = safeGetStorageItem(LEGACY_APPLICATIONS_KEY);
     if (!raw) return { migratedCount: 0, skippedDuplicates: 0 };
 
     let legacyList: JobApplication[] = [];
     try {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) legacyList = parsed as JobApplication[];
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        legacyList = parsed as JobApplication[];
+      } else {
+        backupCorruptStoragePayload(LEGACY_APPLICATIONS_KEY, raw);
+        emitWorkspaceChange();
+        return { migratedCount: 0, skippedDuplicates: 0 };
+      }
     } catch {
+      backupCorruptStoragePayload(LEGACY_APPLICATIONS_KEY, raw);
+      emitWorkspaceChange();
       return { migratedCount: 0, skippedDuplicates: 0 };
     }
 
@@ -498,23 +800,33 @@ export function useWorkspaceStore() {
 
     if (added.length === 0 && skipped === 0 && ownedByAnotherTenant > 0) {
       // Stale mirror left by pre-upgrade default workspace: clean up shared key without leaking
-      window.localStorage.setItem(
-        LEGACY_APPLICATIONS_OWNER_KEY,
-        DEFAULT_ACCOUNT.userId
-      );
-      window.localStorage.removeItem(LEGACY_APPLICATIONS_KEY);
+      if (
+        !safeSetStorageItem(
+          LEGACY_APPLICATIONS_OWNER_KEY,
+          DEFAULT_ACCOUNT.userId
+        )
+      ) {
+        return { migratedCount: 0, skippedDuplicates: 0 };
+      }
+      safeRemoveStorageItem(LEGACY_APPLICATIONS_KEY);
       emitWorkspaceChange();
       return { migratedCount: 0, skippedDuplicates: 0 };
     }
 
-    window.localStorage.setItem(LEGACY_APPLICATIONS_OWNER_KEY, account.userId);
-    window.localStorage.removeItem(LEGACY_APPLICATIONS_KEY);
-
-    writeUserData(account.userId, {
+    // Persist migrated records BEFORE removing the legacy key so quota failures never lose user data
+    const saved = writeUserData(account.userId, {
       ...current,
       applications: [...added, ...current.applications],
       legacyMigrated: true,
     });
+    if (!saved) {
+      return { migratedCount: 0, skippedDuplicates: 0 };
+    }
+
+    if (safeSetStorageItem(LEGACY_APPLICATIONS_OWNER_KEY, account.userId)) {
+      safeRemoveStorageItem(LEGACY_APPLICATIONS_KEY);
+      emitWorkspaceChange();
+    }
 
     return { migratedCount: added.length, skippedDuplicates: skipped };
   }, [account.userId]);
@@ -635,14 +947,32 @@ export function useWorkspaceStore() {
           )
         : [nextAccount, ...snap.accounts];
 
-      window.localStorage.setItem(
+      const savedActive = safeSetStorageItem(
         ACTIVE_ACCOUNT_KEY,
         JSON.stringify(nextAccount)
       );
-      window.localStorage.setItem(
+      if (!savedActive) {
+        return {
+          ok: false as const,
+          error:
+            lastStorageError ||
+            'Unable to save active account to browser storage.',
+        };
+      }
+
+      const savedRegistry = safeSetStorageItem(
         ACCOUNTS_REGISTRY_KEY,
         JSON.stringify(nextAccounts)
       );
+      if (!savedRegistry) {
+        return {
+          ok: false as const,
+          error:
+            lastStorageError ||
+            'Unable to update workspace account registry in browser storage.',
+        };
+      }
+
       emitWorkspaceChange();
       return { ok: true as const, account: nextAccount };
     },
@@ -650,8 +980,10 @@ export function useWorkspaceStore() {
   );
 
   const updateAccountPrivacy = useCallback(
-    (patch: Partial<Pick<WorkspaceAccount, 'displayName' | 'allowAiProcessing'>>) => {
-      if (typeof window === 'undefined') return;
+    (
+      patch: Partial<Pick<WorkspaceAccount, 'displayName' | 'allowAiProcessing'>>
+    ): boolean => {
+      if (typeof window === 'undefined') return false;
       const snap = readSnapshot();
       const updated: WorkspaceAccount = {
         ...snap.account,
@@ -660,24 +992,28 @@ export function useWorkspaceStore() {
       const updatedList = snap.accounts.map((a) =>
         a.userId === updated.userId ? updated : a
       );
-      window.localStorage.setItem(ACTIVE_ACCOUNT_KEY, JSON.stringify(updated));
-      window.localStorage.setItem(
+      const savedActive = safeSetStorageItem(
+        ACTIVE_ACCOUNT_KEY,
+        JSON.stringify(updated)
+      );
+      if (!savedActive) return false;
+      const savedRegistry = safeSetStorageItem(
         ACCOUNTS_REGISTRY_KEY,
         JSON.stringify(updatedList)
       );
+      if (!savedRegistry) return false;
       emitWorkspaceChange();
+      return true;
     },
     []
   );
 
   const wipeCurrentAccountData = useCallback(() => {
     if (typeof window === 'undefined') return;
-    window.localStorage.removeItem(userStorageKey(account.userId));
-    const legacyOwner = window.localStorage.getItem(
-      LEGACY_APPLICATIONS_OWNER_KEY
-    );
+    safeRemoveStorageItem(userStorageKey(account.userId));
+    const legacyOwner = safeGetStorageItem(LEGACY_APPLICATIONS_OWNER_KEY);
     if (legacyOwner === account.userId) {
-      window.localStorage.removeItem(LEGACY_APPLICATIONS_KEY);
+      safeRemoveStorageItem(LEGACY_APPLICATIONS_KEY);
     }
     emitWorkspaceChange();
   }, [account.userId]);
@@ -700,6 +1036,8 @@ export function useWorkspaceStore() {
     completedMilestones: data.completedMilestones,
     legacyApplicationsCount: legacyCount,
     legacyMigrated: data.legacyMigrated,
+    storageError,
+    clearStorageError,
     saveCandidateProfile,
     addResumeVersion,
     activateResumeVersion,

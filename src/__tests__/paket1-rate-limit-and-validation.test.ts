@@ -58,16 +58,22 @@ describe('Paket 1.2 — Prioritizer rate limit enforcement & candidate/ragChunks
     };
 
     for (let i = 0; i < 15; i++) {
-      await prioritizeJobPosting('Junior React TypeScript engineer role.', {
+      const okRes = await prioritizeJobPosting('Junior React TypeScript engineer role.', {
         candidateOverride: candidate,
       });
+      expect(okRes.ok).toBe(true);
     }
 
-    await expect(
-      prioritizeJobPosting('Junior React TypeScript engineer role.', {
-        candidateOverride: candidate,
-      })
-    ).rejects.toThrow(/Rate limit exceeded/i);
+    const blocked = await prioritizeJobPosting('Junior React TypeScript engineer role.', {
+      candidateOverride: candidate,
+    });
+    expect(blocked).toMatchObject({
+      ok: false,
+      code: 'RATE_LIMITED',
+    });
+    if (!blocked.ok) {
+      expect(blocked.message).toMatch(/Rate limit exceeded/i);
+    }
   });
 
   test('prioritizeJobPosting rejects oversized candidateOverride before calling AI', async () => {
@@ -78,11 +84,13 @@ describe('Paket 1.2 — Prioritizer rate limit enforcement & candidate/ragChunks
       summary: 'X'.repeat(50000),
     };
 
-    await expect(
-      prioritizeJobPosting('Valid job posting with React and TypeScript.', {
-        candidateOverride: hugeCandidate,
-      })
-    ).rejects.toThrow();
+    const res = await prioritizeJobPosting('Valid job posting with React and TypeScript.', {
+      candidateOverride: hugeCandidate,
+    });
+    expect(res).toMatchObject({
+      ok: false,
+      code: 'VALIDATION_ERROR',
+    });
 
     expect(aiModule.generateObject).not.toHaveBeenCalled();
   });
@@ -94,11 +102,13 @@ describe('Paket 1.2 — Prioritizer rate limit enforcement & candidate/ragChunks
       content: 'C'.repeat(3000),
     }));
 
-    await expect(
-      prioritizeJobPosting('Valid job posting with React and TypeScript.', {
-        ragChunks: hugeChunks,
-      })
-    ).rejects.toThrow();
+    const res = await prioritizeJobPosting('Valid job posting with React and TypeScript.', {
+      ragChunks: hugeChunks,
+    });
+    expect(res).toMatchObject({
+      ok: false,
+      code: 'VALIDATION_ERROR',
+    });
 
     expect(aiModule.generateObject).not.toHaveBeenCalled();
   });
@@ -123,7 +133,10 @@ describe('Paket 1.2 — Prioritizer rate limit enforcement & candidate/ragChunks
         length: 'short',
         candidate: hugeCandidate,
       })
-    ).rejects.toThrow();
+    ).resolves.toMatchObject({
+      ok: false,
+      code: 'VALIDATION_ERROR',
+    });
 
     await expect(
       createCoverLetterAction({
@@ -134,7 +147,10 @@ describe('Paket 1.2 — Prioritizer rate limit enforcement & candidate/ragChunks
         length: 'short',
         ragChunks: hugeChunks,
       })
-    ).rejects.toThrow();
+    ).resolves.toMatchObject({
+      ok: false,
+      code: 'VALIDATION_ERROR',
+    });
 
     await expect(
       startInterviewSessionAction({
@@ -142,7 +158,10 @@ describe('Paket 1.2 — Prioritizer rate limit enforcement & candidate/ragChunks
         jobDescription: 'Node.js PostgreSQL role',
         candidate: hugeCandidate,
       })
-    ).rejects.toThrow();
+    ).resolves.toMatchObject({
+      ok: false,
+      code: 'VALIDATION_ERROR',
+    });
 
     await expect(
       analyzeLinkedInAction({
@@ -154,7 +173,10 @@ describe('Paket 1.2 — Prioritizer rate limit enforcement & candidate/ragChunks
         projectsText: '',
         candidate: hugeCandidate,
       })
-    ).rejects.toThrow();
+    ).resolves.toMatchObject({
+      ok: false,
+      code: 'VALIDATION_ERROR',
+    });
 
     expect(aiModule.generateObject).not.toHaveBeenCalled();
   });
