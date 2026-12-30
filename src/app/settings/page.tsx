@@ -62,12 +62,16 @@ export default function SettingsPage() {
           );
           return;
         }
-        switchOrCreateAccount({
+        const switchRes = switchOrCreateAccount({
           email: cleanEmail,
           displayName: displayNameInput,
           authProvider: 'supabase',
           verifiedSupabaseUserId: data.user.id,
         });
+        if (!switchRes.ok) {
+          setErrorMsg(switchRes.error);
+          return;
+        }
         setPasswordInput('');
         setStatusMsg('Supabase account registered and isolated session activated.');
       } else {
@@ -83,12 +87,16 @@ export default function SettingsPage() {
           setErrorMsg('Authentication failed: missing verified user session.');
           return;
         }
-        switchOrCreateAccount({
+        const switchRes = switchOrCreateAccount({
           email: cleanEmail,
           displayName: displayNameInput,
           authProvider: 'supabase',
           verifiedSupabaseUserId: data.user.id,
         });
+        if (!switchRes.ok) {
+          setErrorMsg(switchRes.error);
+          return;
+        }
         setPasswordInput('');
         setStatusMsg('Signed in with Supabase Auth.');
       }

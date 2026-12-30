@@ -484,6 +484,13 @@ export default function ProfileIntelligencePage() {
         extractedProfile: updatedProfile,
         approveAndActivate: true,
       });
+      if (!created) {
+        setStatusBanner(null);
+        setParseError(
+          'Could not save profile to browser storage (storage quota full or blocked). Export a backup or free browser storage and retry.'
+        );
+        return;
+      }
       setVersionLabel('');
       setPendingRawText('');
       setTruncationWarnings([]);
@@ -494,7 +501,14 @@ export default function ProfileIntelligencePage() {
         }`
       );
     } else {
-      saveCandidateProfile(updatedProfile);
+      const saved = saveCandidateProfile(updatedProfile);
+      if (!saved) {
+        setStatusBanner(null);
+        setParseError(
+          'Could not save profile to browser storage (storage quota full or blocked). Export a backup or free browser storage and retry.'
+        );
+        return;
+      }
       setTruncationWarnings([]);
       setDraft(null);
       setStatusBanner('Candidate profile saved and activated.');
